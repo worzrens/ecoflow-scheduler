@@ -107,9 +107,9 @@ python packaging/make_icns.py
 pyinstaller --noconfirm packaging/macos.spec      # -> dist/EcoFlowScheduler.app
 ```
 
-Or let GitHub build it: Actions > build > Run workflow gives `EcoFlowScheduler-macos` (Apple Silicon .app, zipped, built on the `macos-latest` runner) and the
-Windows exe as artifacts; it also runs on every push to `main` and on `v*` tags. If GitHub reports an unsupported runner
-configuration, the pinned image was retired - use `macos-latest`.
+Or let GitHub build it: Actions > build > Run workflow gives `EcoFlowScheduler-macos` (Apple Silicon .app, zipped, built on the `macos-latest` runner), the
+Windows exe and the Android APK as artifacts; it also runs on every push to `main` (docs-only changes excepted) and on
+`v*` tags. If GitHub reports an unsupported runner configuration, the pinned image was retired - use `macos-latest`.
 
 An unsigned app is blocked by Gatekeeper on first launch: right-click > Open, or `xattr -cr EcoFlowScheduler.app`.
 For a clean install sign with a Developer ID certificate and notarize (`codesign --deep --options runtime ...`,
@@ -208,7 +208,7 @@ The app does not reload the page or pass the site's security check for you.
   the planned outages under it (plus tomorrow once published). In 1d / 3d the day keeps at least 20 dp per hour:
   on a short widget swipe up and down through it.
 
-- **Get the APK:** GitHub > Actions > *android* > latest run > artifact `EcoFlowWidget-<run number>.apk` (a plain APK, no unzipping). Open it on the
+- **Get the APK:** GitHub > Actions > *build* > latest run > artifact `EcoFlowWidget-<run number>.apk` (a plain APK, no unzipping). Open it on the
   phone (allow installing from that source). Android 8 or newer.
 - **The app** (also opened by tapping the widget): *Dashboard* (live battery, charging, output, energy graph),
   *Statistics* (real and planned outages, power and battery graphs - tap or drag on a graph for details) and
