@@ -126,14 +126,14 @@ final class Chart {
             c.drawText(String.format(Locale.ROOT, "%02d:00", hour), gutter - 4 * density, y + 3.2f * density, p);
         }
 
+        // bottom to top: what happened, the planned outlines, then the text on patches of its block's colour (so a
+        // dashed line never runs through it), then the "planned" tags where they cover no text
         p.setTextAlign(Paint.Align.LEFT);
         for (Segments.Seg s : d.real) {
-            float y0 = top + (float) ((s.start - d.start) / span) * h + density;
-            float y1 = top + (float) ((s.end - d.start) / span) * h - density;
-            RectF b = new RectF(gx + 3 * density, y0, width - 3 * density, Math.max(y1, y0 + 2 * density));
+            RectF b = block(d, s, gx, width, top, h, density);
             float radius = Math.min(6 * density, b.height() / 2);
             p.setStyle(Paint.Style.FILL);
-            p.setColor(s.kind == Segments.GRID ? GREEN : (s.kind == Segments.OUTAGE ? Color.rgb(0x3a, 0x1f, 0x23) : EMPTY));
+            p.setColor(fill(s.kind));
             c.drawRoundRect(b, radius, radius, p);
             if (s.kind == Segments.OUTAGE) {
                 p.setStyle(Paint.Style.STROKE);
@@ -142,29 +142,50 @@ final class Chart {
                 c.drawRoundRect(b, radius, radius, p);
                 p.setStyle(Paint.Style.FILL);
             }
+        }
+
+        for (Segments.Seg s : d.planned) {
+            if (s.kind != Segments.OUTAGE && s.kind != Segments.MAYBE) continue;
+            RectF q = planned(d, s, gx, width, top, h, density);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1.7f * density);
+            p.setColor(ORANGE);
+            p.setPathEffect(new DashPathEffect(s.kind == Segments.OUTAGE ? new float[]{6 * density, 4 * density}
+                    : new float[]{2 * density, 4 * density}, 0));
+            c.drawRoundRect(q, 7 * density, 7 * density, p);
+            p.setPathEffect(null);
+            p.setStyle(Paint.Style.FILL);
+        }
+
+        List<RectF> written = new ArrayList<>();            // where text is
+        for (Segments.Seg s : d.real) {
+            RectF b = block(d, s, gx, width, top, h, density);
             String name = s.kind == Segments.GRID ? "Electricity" : (s.kind == Segments.OUTAGE ? "No electricity" : "No data");
             int ink = s.kind == Segments.GRID ? Color.rgb(0x06, 0x26, 0x0f)
                     : (s.kind == Segments.OUTAGE ? Color.rgb(0xf8, 0x71, 0x71) : MUTED);
             String times = clock(s.start) + "–" + clockEnd(s.end, d);
             c.save();
-            c.clipRect(b);
-            p.setColor(ink);
+            c.clipRect(b.left + 1.5f * density, b.top + 1.5f * density, b.right - 1.5f * density,
+                    b.bottom - 1.5f * density);
             float x = b.left + 7 * density;
             if (b.height() >= 28 * density) {
-                p.setTypeface(bold);
-                p.setTextSize(11 * density);
-                c.drawText(name + "  ·  " + duration(s.seconds()), x, b.top + 12.5f * density, p);
-                p.setTypeface(Typeface.DEFAULT);
-                p.setTextSize(9 * density);
                 String battery = "";
                 if (s.kind != Segments.NODATA && !Double.isNaN(s.socStart) && !Double.isNaN(s.socEnd)) {
-                    battery = "   " + (s.est.isEmpty() && s.manual.isEmpty() ? "" : "~") + Math.round(s.socStart) + "→" + Math.round(s.socEnd) + "%";
+                    battery = "   " + (s.est.isEmpty() && s.manual.isEmpty() ? "" : "~") + Math.round(s.socStart) + "→"
+                            + Math.round(s.socEnd) + "%";
                 }
-                c.drawText(times + battery, x, b.top + 24 * density, p);
+                p.setTypeface(bold);
+                p.setTextSize(11 * density);
+                written.add(label(c, p, name + "  ·  " + duration(s.seconds()), x, b.top + 12.5f * density,
+                        fill(s.kind), ink, density));
+                p.setTypeface(Typeface.DEFAULT);
+                p.setTextSize(9 * density);
+                written.add(label(c, p, times + battery, x, b.top + 24 * density, fill(s.kind), ink, density));
             } else if (b.height() >= 12 * density) {
                 p.setTypeface(bold);
                 p.setTextSize(9 * density);
-                c.drawText(name + "  " + times, x, b.centerY() + 3.2f * density, p);
+                written.add(label(c, p, name + "  " + times, x, b.centerY() + 3.2f * density, fill(s.kind), ink,
+                        density));
                 p.setTypeface(Typeface.DEFAULT);
             }
             c.restore();
@@ -172,30 +193,24 @@ final class Chart {
 
         for (Segments.Seg s : d.planned) {
             if (s.kind != Segments.OUTAGE && s.kind != Segments.MAYBE) continue;
-            RectF q = new RectF(gx + density, top + (float) ((s.start - d.start) / span) * h,
-                    width - density, top + (float) ((s.end - d.start) / span) * h);
-            boolean sure = s.kind == Segments.OUTAGE;
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(1.7f * density);
-            p.setColor(ORANGE);
-            p.setPathEffect(new DashPathEffect(sure ? new float[]{6 * density, 4 * density}
-                    : new float[]{2 * density, 4 * density}, 0));
-            c.drawRoundRect(q, 7 * density, 7 * density, p);
-            p.setPathEffect(null);
-            p.setStyle(Paint.Style.FILL);
-            if (q.height() >= 28 * density) {            // enough room not to cover the block's own text
-                String tag = (sure ? "planned " : "possible ") + clock(s.start) + "–" + clockEnd(s.end, d);
-                p.setTypeface(bold);
-                p.setTextSize(8 * density);
-                float tw = p.measureText(tag) + 10 * density;
-                RectF chip = new RectF(q.right - tw - 5 * density, q.bottom - 14 * density,
-                        q.right - 5 * density, q.bottom - 2 * density);
+            RectF q = planned(d, s, gx, width, top, h, density);
+            if (q.height() < 28 * density) continue;
+            String tag = (s.kind == Segments.OUTAGE ? "planned " : "possible ") + clock(s.start) + "–"
+                    + clockEnd(s.end, d);
+            p.setTypeface(bold);
+            p.setTextSize(8 * density);
+            float tw = p.measureText(tag) + 10 * density;
+            // at the bottom of the planned time, else at its top; left out if both would cover a block's text
+            for (float edge : new float[]{q.bottom - 14 * density, q.top + 2 * density}) {
+                RectF chip = new RectF(q.right - tw - 5 * density, edge, q.right - 5 * density, edge + 12 * density);
+                if (covers(written, chip)) continue;
                 p.setColor(Color.rgb(0x3b, 0x2c, 0x10));
                 c.drawRoundRect(chip, 5 * density, 5 * density, p);
                 p.setColor(ORANGE);
                 c.drawText(tag, chip.left + 5 * density, chip.bottom - 3.2f * density, p);
-                p.setTypeface(Typeface.DEFAULT);
+                break;
             }
+            p.setTypeface(Typeface.DEFAULT);
         }
 
         if (now >= d.start && now < d.end) {
@@ -205,6 +220,43 @@ final class Chart {
             c.drawCircle(gx - density, y, 3 * density, p);
         }
         return bmp;
+    }
+
+    private static int fill(int kind) {
+        return kind == Segments.GRID ? GREEN : (kind == Segments.OUTAGE ? Color.rgb(0x3a, 0x1f, 0x23) : EMPTY);
+    }
+
+    private static RectF block(Day d, Segments.Seg s, float gx, int width, float top, float h, float density) {
+        double span = d.end - d.start;
+        float y0 = top + (float) ((s.start - d.start) / span) * h + density;
+        float y1 = top + (float) ((s.end - d.start) / span) * h - density;
+        return new RectF(gx + 3 * density, y0, width - 3 * density, Math.max(y1, y0 + 2 * density));
+    }
+
+    private static RectF planned(Day d, Segments.Seg s, float gx, int width, float top, float h, float density) {
+        double span = d.end - d.start;
+        return new RectF(gx + density, top + (float) ((s.start - d.start) / span) * h,
+                width - density, top + (float) ((s.end - d.start) / span) * h);
+    }
+
+    /** Text with the paint's current size on a patch of `back`; returns the patch. */
+    private static RectF label(Canvas c, Paint p, String text, float x, float baseline, int back, int ink,
+                               float density) {
+        Paint.FontMetrics fm = p.getFontMetrics();
+        RectF patch = new RectF(x - 3 * density, baseline + fm.ascent, x + p.measureText(text) + 3 * density,
+                baseline + fm.descent);
+        p.setColor(back);
+        c.drawRect(patch, p);
+        p.setColor(ink);
+        c.drawText(text, x, baseline, p);
+        return patch;
+    }
+
+    private static boolean covers(List<RectF> written, RectF area) {
+        for (RectF r : written) {
+            if (RectF.intersects(r, area)) return true;
+        }
+        return false;
     }
 
     static Bitmap draw(Model m, int width, int height, float density, long now) {

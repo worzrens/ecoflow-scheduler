@@ -272,8 +272,10 @@ class OutageTimeline(QWidget):
                     p.setPen(QPen(QColor("#ffffff"), 1.6))
                     p.setBrush(Qt.NoBrush)
                     p.drawPath(path)
-                self._block_text(p, rect, s, d)
             self._draw_overlay(p, i, col)
+            for s in d.segments:                              # last, so a planned outline never runs through text
+                rect = self._seg_rect(d, col, s, 0.0).adjusted(0, 1, 0, -1)
+                self._block_text(p, rect, s, d, self._back(s) if self.overlay else None)
             self._highlight_planned(p, i, d, col)
             if d.start <= self.now < d.end:   # "now" line like a calendar
                 span = d.end - d.start
@@ -284,7 +286,19 @@ class OutageTimeline(QWidget):
                 p.setPen(Qt.NoPen)
                 p.drawEllipse(QPointF(col.left() - 4, y), 4, 4)
 
-    def _block_text(self, p: QPainter, rect: QRectF, s: Segment, d: DayInfo):
+    def _back(self, s: Segment) -> str:
+        """The colour a block of the real chart is filled with."""
+        return {"grid": GREEN, "outage": BLANK, "maybe": GREEN, "nodata": NODATA}[s.kind]
+
+    def _text_line(self, p: QPainter, area: QRectF, text: str, block: QRectF, back: str | None):
+        """One line of block text, on a patch of the block's colour that interrupts whatever runs behind it."""
+        if back:
+            width = p.fontMetrics().horizontalAdvance(text)
+            patch = QRectF(area.left() - 4, area.top(), width + 8, area.height()) & block.adjusted(2, 2, -2, -2)
+            p.fillRect(patch, QColor(back))
+        p.drawText(area, Qt.AlignLeft | Qt.AlignVCenter, text)
+
+    def _block_text(self, p: QPainter, rect: QRectF, s: Segment, d: DayInfo, back: str | None = None):
         if rect.height() < 18 or rect.width() < 70:
             return
         f = QFont(self.font())
@@ -303,16 +317,16 @@ class OutageTimeline(QWidget):
                 extra += f" · {s.battery(True)}"
         inner = rect.adjusted(9, 4, -6, -2)
         if rect.height() >= 42:
-            p.drawText(QRectF(inner.left(), inner.top(), inner.width(), 16), Qt.AlignLeft | Qt.AlignVCenter, self._title(s))
+            self._text_line(p, QRectF(inner.left(), inner.top(), inner.width(), 16), self._title(s), rect, back)
             f.setBold(False)
             f.setPointSize(8)
             p.setFont(f)
-            p.drawText(QRectF(inner.left(), inner.top() + 16, inner.width(), 16), Qt.AlignLeft | Qt.AlignVCenter, when + extra)
+            self._text_line(p, QRectF(inner.left(), inner.top() + 16, inner.width(), 16), when + extra, rect, back)
         else:
             f.setPointSize(8)
             p.setFont(f)
-            p.drawText(QRectF(inner.left(), inner.top(), inner.width(), 16), Qt.AlignLeft | Qt.AlignVCenter,
-                       f"{self._title(s)}  {when}")
+            self._text_line(p, QRectF(inner.left(), inner.top(), inner.width(), 16), f"{self._title(s)}  {when}",
+                            rect, back)
 
     def _planned_lines(self, s: Segment, d: DayInfo) -> list[tuple[str, str]]:
         lines = [(PLAN_TEXT[s.kind][0], ORANGE), (self._range(s, d), TEXT), (fmt_hm(s.seconds), MUTED)]

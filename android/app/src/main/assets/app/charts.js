@@ -430,7 +430,6 @@ class Timeline {
             rounded(g, q.x + .8, q.y + .8, q.w - 1.6, q.h - 1.6, 7); g.stroke(); g.setLineDash([]);
           }
           if (hovered && this.hover.seg === s) { g.strokeStyle = '#fff'; g.lineWidth = 1.6; rounded(g, q.x, q.y, q.w, q.h, 7); g.stroke(); }
-          this.blockText(g, q, d, s);
         }
       } else {
         g.save();
@@ -456,6 +455,13 @@ class Timeline {
         for (const s of d.plan) this.outline(g, this.rect(d, col, r, s, 2), s.kind, 6);
         if (hovered && !this.hover.seg) this.outline(g, this.rect(d, col, r, this.hover.plan, 2), this.hover.plan.kind, 6, true);
       }
+      if (this.calendar) {                      // last, so a planned outline never runs through text
+        for (const s of d.segs) {
+          const q = this.rect(d, col, r, s);
+          q.y += 1; q.h = Math.max(1, q.h - 2);
+          this.blockText(g, q, d, s, this.overlay ? fill[s.kind] : null);
+        }
+      }
       if (this.calendar && d.start <= this.now && this.now < d.end) {
         const y = r.t + (this.now - d.start) / (d.end - d.start) * r.h;
         line(g, col.x - 3, y, col.x + col.w, y, '#ef4444');
@@ -467,22 +473,31 @@ class Timeline {
 
   range(d, s) { return hhmm(s.start) + '–' + (s.end >= d.end - 1 ? '24:00' : hhmm(s.end)); }
 
-  blockText(g, q, d, s) {
+  /* back: colour of the block; the text gets patches of it that interrupt whatever runs behind */
+  blockText(g, q, d, s, back) {
     if (q.h < 17 || q.w < 62) return;
     const names = this.mode === 'real' ? REAL_TEXT : PLAN_TEXT;
     const [name, color] = names[s.kind];
     const onGreen = s.kind === KIND.GRID;
     const ink = onGreen ? '#06260f' : (s.kind === KIND.NODATA ? C.muted : color);
     g.save();
-    g.beginPath(); g.rect(q.x, q.y, q.w - 3, q.h); g.clip();
+    g.beginPath(); g.rect(q.x + 2, q.y + 2, q.w - 5, q.h - 4); g.clip();
+    const line = (str, dy, size, bold) => {
+      if (back) {
+        g.font = (bold ? '600 ' : '') + size + 'px ' + FONT;
+        g.fillStyle = back;
+        g.fillRect(q.x + 4, q.y + dy - size * .65, g.measureText(str).width + 6, size * 1.3);
+      }
+      text(g, str, q.x + 7, q.y + dy, ink, size, 'left', bold);
+    };
     const title = s.note || name;
     g.font = '600 11px ' + FONT;
-    text(g, g.measureText(title).width > q.w - 11 ? (SHORT[title] || title) : title, q.x + 7, q.y + 10, ink, 11, 'left', true);
-    if (q.h >= 32) text(g, this.range(d, s), q.x + 7, q.y + 24, ink, 10);
+    line(g.measureText(title).width > q.w - 11 ? (SHORT[title] || title) : title, 10, 11, true);
+    if (q.h >= 32) line(this.range(d, s), 24, 10);
     if (q.h >= 46 && this.mode === 'real' && s.kind !== KIND.NODATA) {
       const extra = [battery(s, true), energyKnown(s) ? (s.est ? '~' : '') + fmtEnergy(s.out || 0) : ''].filter(Boolean);
-      text(g, extra[0], q.x + 7, q.y + 37, ink, 10);
-      if (q.h >= 60 && extra[1]) text(g, extra[1], q.x + 7, q.y + 50, ink, 10);
+      if (extra[0]) line(extra[0], 37, 10);
+      if (q.h >= 60 && extra[1]) line(extra[1], 50, 10);
     }
     g.restore();
   }
