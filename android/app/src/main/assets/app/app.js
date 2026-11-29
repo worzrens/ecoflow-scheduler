@@ -289,7 +289,7 @@ function renderSettings() {
   $('acc-status').textContent = account.error ? 'Last reading failed: ' + account.error : (fresh() ? 'Connected - live' : 'Connected');
   $('repo-line').textContent = repo.repo;
   $('repo-status').textContent = busy.sync ? 'Syncing…' : repo.error ? 'Last sync failed: ' + repo.error
-    : repo.marksError ? 'Your marks were not sent: ' + repo.marksError
+    : repo.sendError ? 'Not shared with your computers: ' + repo.sendError
     : [repo.syncedAt ? 'Last sync ' + when(repo.syncedAt) : 'Connected', repo.samples + ' samples',
        repo.group ? repo.scheduleDays + ' schedule days for group ' + repo.group : 'no outage group synced yet'].join(' · ');
   $('sync-now').disabled = busy.sync;

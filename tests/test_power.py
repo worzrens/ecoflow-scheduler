@@ -203,3 +203,55 @@ def test_stale_filter_leaves_genuine_data_alone():
     assert drop_stale_samples(changed) == changed                       # level really moved: a normal wake-up
     agree = [r(0, True, 99, "pc2"), r(3000, True, 99, "pc1"), r(7300, True, 99, "pc2")]
     assert drop_stale_samples(agree) == agree                           # same state AND the other install agrees
+
+
+def test_a_blip_between_two_blocks_of_one_kind_joins_them():
+    from ecoflow_app.power import Segment, join_blips
+    def seg(a, b, kind, **kw):
+        return Segment(a, b, kind, **kw)
+    out = join_blips([seg(0, 1000, "grid", soc_end=98), seg(1000, 1030, "outage", soc_start=60, soc_end=60),
+                      seg(1030, 2000, "grid", soc_start=97, soc_end=99)])
+    assert [(s.kind, s.start, s.end, s.soc_end) for s in out] == [("grid", 0, 2000, 99)]
+    kept = [seg(0, 1000, "grid"), seg(1000, 1200, "outage"), seg(1200, 2000, "grid"),    # long enough to matter
+            seg(2000, 2030, "outage")]                                                  # an outage that just began
+    assert [s.kind for s in join_blips(kept)] == ["grid", "outage", "grid", "outage"]
+    marked = [seg(0, 100, "grid"), seg(100, 130, "outage", manual_spans=[(100, 130)]), seg(130, 400, "grid")]
+    assert len(join_blips(marked)) == 3                                                 # what the user said stays
+
+
+def _night(before_grid, after_grid, soc_before, soc_after, hours=8.8, load=190.0):
+    """A recorded block, an unrecorded night and another recorded block, estimated."""
+    from ecoflow_app.power import Segment, fill_gaps
+    gap_end = 600 + hours * 3600
+    def seg(a, b, grid, soc):
+        return Segment(a, b, "grid" if grid else "outage", load * (b - a) / 3.6e6, soc_start=soc, soc_end=soc)
+    return fill_gaps([seg(0, 600, before_grid, soc_before), Segment(600, gap_end, "nodata"),
+                      seg(gap_end, gap_end + 600, after_grid, soc_after)])[1:-1], gap_end
+
+
+DRAIN_190 = (190 * 1.1 + 25) / 39            # percent per hour at 190 W
+
+
+def test_battery_drop_dates_an_unrecorded_outage_just_before_power_returned():
+    est, end = _night(True, True, 99.6, 94.4)                     # 5.2 % at 190 W = about 52 minutes
+    assert [s.kind for s in est] == ["grid", "outage"]
+    out = est[1]
+    assert out.end == end and abs(out.seconds - 5.2 / DRAIN_190 * 3600) < 1 and 2900 < out.seconds < 3300
+    assert (out.soc_start, out.soc_end) == (99.6, 94.4) and out.guessed
+    assert abs(out.out_kwh - 190 * out.seconds / 3.6e6) < 1e-6
+
+
+def test_battery_drop_dates_the_start_of_an_outage_that_was_recorded_later():
+    est, end = _night(True, False, 99.6, 94.4)
+    assert [s.kind for s in est] == ["grid", "outage"] and est[1].end == end and est[1].seconds < 3600
+    est, _ = _night(True, False, 99, 99)                          # nothing drained: the outage had only just begun
+    assert [s.kind for s in est] == ["grid"]
+
+
+def test_battery_that_says_nothing_leaves_it_to_the_neighbours():
+    assert [s.kind for s in _night(True, True, 99, 98)[0]] == ["grid"]              # ordinary sag on mains
+    assert [s.kind for s in _night(True, False, 60, 90)[0]] == ["outage"]           # recharged in between
+    assert [s.kind for s in _night(True, False, 99, 98, hours=0.3)[0]] == ["outage"]    # too short to tell
+    assert [s.kind for s in _night(False, True, 80, 70)[0]] == ["outage"]  # after an outage: no early return assumed
+    full, _ = _night(True, False, 99, 30)                                           # drained for the whole gap
+    assert [s.kind for s in full] == ["outage"] and full[0].start == 600

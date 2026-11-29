@@ -116,15 +116,7 @@ public class MainActivity extends Activity {
 
     private void syncRepo() {
         push();                              // show the cached data right away
-        try {
-            if (store.configured()) {
-                Repo.sync(store);
-                store.put("repoAt", String.valueOf(System.currentTimeMillis() / 1000));
-                store.put("repoError", "");
-            }
-        } catch (Exception e) {
-            store.put("repoError", text(e));
-        }
+        if (store.configured()) Refresher.repository(store, true);
         push();
         js("App.refreshDone()");
     }
@@ -288,7 +280,8 @@ public class MainActivity extends Activity {
                 if ("account".equals(what)) {
                     store.forget("password", "email", "liveError");
                 } else {
-                    store.forget("token", "repo", "repoAt", "repoError", "marksError", "marksPushed");
+                    store.forget("token", "repo", "repoAt", "repoError", "sendError", "marksPushed", "labelPushed",
+                            "readingsFor", "readingsUpTo", "readingsTry", "prunedOn");
                     store.clearRepoCache();
                 }
                 push();

@@ -19,6 +19,7 @@ from .settings import Settings, load_rules, load_settings, save_settings, set_gi
 from .storage import History
 
 STALE_AFTER = 60  # seconds without telemetry -> treated as offline
+WAKE_GAP = 600    # a pause in the readings this long -> sync without waiting for the timer
 
 
 class Controller(QObject):
@@ -31,7 +32,7 @@ class Controller(QObject):
     schedule_status = Signal(str)   # text for the Settings tab; also tells the graphs to refresh
     sync_progress = Signal(str)     # phase text while a round is running: connecting / sending / reading
     settings_synced = Signal(str)   # "Updated from <device> ..." after another install's settings were applied
-    marks_changed = Signal()        # a stretch without data was marked, here or on another device
+    history_changed = Signal()      # marks or other devices' samples arrived: the statistics need redrawing
 
     def __init__(self):
         super().__init__()
@@ -78,7 +79,7 @@ class Controller(QObject):
     def add_mark(self, start: float, end: float, kind: str):
         """kind: 'grid' (there was electricity), 'outage' (there was none) or 'clear' (remove the mark)."""
         self.history.add_marks([(int(start), int(end), kind, time.time(), socket.gethostname())], own=True)
-        self.marks_changed.emit()
+        self.history_changed.emit()
         self._soon.start(5000)
 
     # ---- shared settings
@@ -268,8 +269,8 @@ class Controller(QObject):
         self._sync_busy = False
         self.sync_result = res
         self._apply_shared(res.peer_settings)
-        if res.marks:
-            self.marks_changed.emit()
+        if res.marks or res.imported:
+            self.history_changed.emit()
         if res.schedule_rows:
             self.schedule_status.emit(f"Schedule received from another device ({res.schedule_rows} entries)")
         self.sync_status.emit(res.text())
@@ -340,6 +341,8 @@ class Controller(QObject):
             self.engine.client = None
 
     def _on_telemetry(self, t: Telemetry):
+        if self.last is not None and t.ts - self.last.ts > WAKE_GAP:
+            self._soon.start(5000)      # back after sleep or no network: fetch what the others saw meanwhile
         prev = self.power_state
         new = state_of(t.soc, t.in_w, t.out_w, t.grid, prev)
         if new != prev:

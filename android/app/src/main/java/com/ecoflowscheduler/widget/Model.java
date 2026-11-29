@@ -105,7 +105,7 @@ final class Model {
                 .put("connected", store.configured())
                 .put("repo", store.get("repo", ""))
                 .put("error", store.get("repoError", ""))
-                .put("marksError", store.get("marksError", ""))
+                .put("sendError", store.get("sendError", ""))
                 .put("syncedAt", Long.parseLong(store.get("repoAt", "0")))
                 .put("samples", data.rows.size())
                 .put("scheduleDays", data.schedule.size())

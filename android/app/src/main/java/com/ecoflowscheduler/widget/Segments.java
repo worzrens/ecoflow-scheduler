@@ -19,7 +19,8 @@ public final class Segments {
 
     static final double MAX_GAP = 180, COVER_AFTER_SAMPLE = 60, GRID_MIN_AC_WATTS = 5;
     static final double STALE_REPLAY_GAP = 600, STALE_SOC_TOL = 0.3, STALE_CONTRADICTION = 5;
-    static final double TRAILING_MAX = 7200;
+    static final double TRAILING_MAX = 7200, BLIP_MAX = 120;
+    static final double DRAIN_FACTOR = 1.1, IDLE_DRAIN_W = 25, WH_PER_PCT = 39, EVIDENCE_PCT = 3, GRID_SAG_PCT = 2;
 
     private Segments() {
     }
@@ -299,7 +300,51 @@ public final class Segments {
         return out;
     }
 
-    /** Replace no-data stretches by an estimate from the neighbours (an outage wins next to a gap). */
+    private static double outWatts(Seg s) {
+        return s.seconds() > 0 ? s.outKwh * 3.6e6 / s.seconds() : 0;
+    }
+
+    private static double inWatts(Seg s) {
+        return s.seconds() > 0 ? s.inKwh * 3.6e6 / s.seconds() : 0;
+    }
+
+    /** When the outage began inside a gap after mains, judged by the battery; NaN = it cannot tell
+     * (power.outage_by_battery). `end` = there was no outage. */
+    static double outageByBattery(double start, double end, Seg prev, Seg nxt) {
+        if (prev.kind != GRID || Double.isNaN(prev.socEnd) || Double.isNaN(nxt.socStart)) return Double.NaN;
+        double load = nxt.kind == OUTAGE ? outWatts(nxt) : (outWatts(prev) + outWatts(nxt)) / 2;
+        double perHour = (load * DRAIN_FACTOR + IDLE_DRAIN_W) / WH_PER_PCT;          // percent
+        if ((end - start) / 3600 * perHour < EVIDENCE_PCT) return Double.NaN;
+        double drop = prev.socEnd - nxt.socStart;
+        if (drop < -1 || (nxt.kind == GRID && drop <= GRID_SAG_PCT)) return Double.NaN;
+        return end - Math.min(end - start, Math.max(0, drop) / perHour * 3600);
+    }
+
+    private static List<Seg> splitGap(Seg gap, double began, Seg prev, Seg nxt) {
+        if (began - gap.start <= 1) began = gap.start;
+        else if (gap.end - began <= 1) began = gap.end;
+        List<Seg> out = new ArrayList<>();
+        if (began > gap.start) {
+            Seg f = new Seg(gap.start, began, GRID);
+            f.outKwh = outWatts(prev) * f.seconds() / 3.6e6;
+            f.inKwh = inWatts(prev) * f.seconds() / 3.6e6;
+            f.socStart = prev.socEnd;
+            f.socEnd = began < gap.end ? prev.socEnd : nxt.socStart;
+            f.est.add(new double[]{f.start, f.end});
+            out.add(f);
+        }
+        if (began < gap.end) {
+            Seg f = new Seg(began, gap.end, OUTAGE);
+            f.outKwh = outWatts(nxt.kind == OUTAGE ? nxt : prev) * f.seconds() / 3.6e6;
+            f.socStart = prev.socEnd;
+            f.socEnd = Math.min(prev.socEnd, nxt.socStart);
+            f.est.add(new double[]{f.start, f.end});
+            out.add(f);
+        }
+        return out;
+    }
+
+    /** Replace no-data stretches by an estimate: from the battery where it can tell, else from the neighbours. */
     public static List<Seg> fillGaps(List<Seg> segs) {
         List<Seg> out = new ArrayList<>();
         for (int i = 0; i < segs.size(); i++) {
@@ -314,6 +359,11 @@ public final class Segments {
             }
             for (int j = i + 1; j < segs.size() && nxt == null; j++) {
                 if (segs.get(j).kind != NODATA) nxt = segs.get(j);
+            }
+            double began = prev != null && nxt != null ? outageByBattery(s.start, s.end, prev, nxt) : Double.NaN;
+            if (!Double.isNaN(began)) {
+                out.addAll(splitGap(s, began, prev, nxt));
+                continue;
             }
             Seg src = null;
             if (prev != null && nxt != null) {
@@ -357,6 +407,26 @@ public final class Segments {
             }
         }
         return out;
+    }
+
+    /** Fold a very short block between two blocks of one kind into them (see power.join_blips). Takes merged blocks. */
+    public static List<Seg> joinBlips(List<Seg> merged) {
+        List<Seg> segs = new ArrayList<>(merged);
+        for (int i = 1; i < segs.size() - 1; i++) {
+            Seg a = segs.get(i - 1), s = segs.get(i), b = segs.get(i + 1);
+            if (s.seconds() < BLIP_MAX && s.manual.isEmpty() && s.kind != NODATA && a.kind == b.kind
+                    && a.kind != NODATA && a.kind != s.kind
+                    && Math.abs(s.start - a.end) <= 1 && Math.abs(b.start - s.end) <= 1) {
+                Seg c = new Seg(s.start, s.end, a.kind);
+                c.outKwh = s.outKwh;
+                c.inKwh = s.inKwh;
+                c.socStart = a.socEnd;                    // its own level may be stray
+                c.socEnd = b.socStart;
+                c.est.addAll(s.est);
+                segs.set(i, c);
+            }
+        }
+        return merge(segs);
     }
 
     /** Chain battery levels across touching blocks without overriding measured values. */
@@ -403,7 +473,7 @@ public final class Segments {
     /** The whole pipeline used by the real-outage graph. */
     public static List<Seg> real(List<Row> rows, List<Mark> marks, double t0, double t1, double now) {
         List<Seg> raw = grid(dropStale(rows), t0, t1, now);
-        return linkBattery(merge(fillGaps(applyMarks(raw, resolveMarks(marks)))));
+        return linkBattery(joinBlips(merge(fillGaps(applyMarks(raw, resolveMarks(marks))))));
     }
 
     /** One schedule day: 24 letters Y N F S M G H (see schedule.py) as half-hour based segments. */

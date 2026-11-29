@@ -1,11 +1,18 @@
 """Power state (charging / discharging / fully charged) and mains-outage segments. Pure logic, no Qt."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 GRID_MIN_AC_WATTS = 5          # legacy rows without a grid flag: mains present if AC input >= this
 MAX_GAP = 180                  # seconds between samples before the time is "no data"
 COVER_AFTER_SAMPLE = 60        # a sample alone is trusted for this long
+BLIP_MAX = 120                 # a shorter block between two blocks of one kind is folded into them
+# battery drain without mains, fitted to recorded outages: (output * DRAIN_FACTOR + IDLE_DRAIN_W) / WH_PER_PCT per hour
+DRAIN_FACTOR = 1.1
+IDLE_DRAIN_W = 25.0
+WH_PER_PCT = 39.0
+EVIDENCE_PCT = 3.0             # the battery only tells something if an outage over the whole gap would take this much
+GRID_SAG_PCT = 2.0             # mains on both sides: a drop up to this is normal (a full battery drifts)
 
 
 def state_of(soc: float, in_w: float, out_w: float, grid: bool, prev: str | None = None) -> str:
@@ -268,8 +275,48 @@ def _avg_watts(seg: Segment) -> tuple[float, float]:
     return seg.out_kwh * 3.6e6 / seg.seconds, seg.in_kwh * 3.6e6 / seg.seconds
 
 
+def outage_by_battery(start: float, end: float, prev: Segment, nxt: Segment) -> float | None:
+    """When did the mains fail inside an unrecorded stretch that followed mains, judged by how far the battery fell?
+    Returns the time the outage began (`end` = there was none), or None when the battery cannot tell and the
+    neighbours decide. The outage always reaches the end of the gap: it either continues into the recorded outage
+    after it, or ended just before the readings resumed, as the battery had not been recharged yet. After a recorded
+    outage the battery is no help: had the power come back early, it would have charged."""
+    if prev.kind != "grid" or prev.soc_end is None or nxt.soc_start is None:
+        return None
+    sides = [nxt] if nxt.kind == "outage" else [prev, nxt]
+    load = sum(_avg_watts(x)[0] for x in sides) / len(sides)
+    per_hour = (load * DRAIN_FACTOR + IDLE_DRAIN_W) / WH_PER_PCT          # percent
+    if (end - start) / 3600 * per_hour < EVIDENCE_PCT:
+        return None
+    drop = prev.soc_end - nxt.soc_start
+    if drop < -1 or (nxt.kind == "grid" and drop <= GRID_SAG_PCT):       # recharged, or an ordinary sag on mains
+        return None
+    return end - min(end - start, max(0.0, drop) / per_hour * 3600)
+
+
+def _split_gap(gap: Segment, began: float, prev: Segment, nxt: Segment) -> list[Segment]:
+    """Estimated blocks for a gap after mains in which the outage began at `began`."""
+    if began - gap.start <= 1:
+        began = gap.start
+    elif gap.end - began <= 1:
+        began = gap.end
+    out = []
+    low = min(prev.soc_end, nxt.soc_start)
+    if began > gap.start:
+        ow, iw = _avg_watts(prev)
+        a, b = gap.start, began
+        out.append(Segment(a, b, "grid", ow * (b - a) / 3.6e6, iw * (b - a) / 3.6e6, [(a, b)],
+                           soc_start=prev.soc_end, soc_end=prev.soc_end if began < gap.end else nxt.soc_start))
+    if began < gap.end:
+        load = _avg_watts(nxt if nxt.kind == "outage" else prev)[0]
+        a, b = began, gap.end
+        out.append(Segment(a, b, "outage", load * (b - a) / 3.6e6, 0.0, [(a, b)], soc_start=prev.soc_end, soc_end=low))
+    return out
+
+
 def fill_gaps(segs: list[Segment], trailing_max: float = 7200) -> list[Segment]:
-    """Replace 'nodata' stretches by an estimate from the neighbouring parts that have data:
+    """Replace 'nodata' stretches by an estimate from the neighbouring parts that have data. Where the battery level
+    tells how long the mains was off (outage_by_battery), that decides. Otherwise:
     same kind on both sides -> that kind; mains vs outage -> the outage fills the gap; a short trailing gap
     (unit offline for a moment) -> last known kind. Leading gaps stay unknown. Estimated parts carry guessed=True
     and the neighbour's average power, so energy figures are estimates too."""
@@ -281,6 +328,10 @@ def fill_gaps(segs: list[Segment], trailing_max: float = 7200) -> list[Segment]:
         prev = next((x for x in reversed(segs[:i]) if x.kind != "nodata"), None)
         nxt = next((x for x in segs[i + 1:] if x.kind != "nodata"), None)
         parts: list[tuple[float, float, Segment]] = []
+        began = outage_by_battery(s.start, s.end, prev, nxt) if prev and nxt else None
+        if began is not None:
+            out.extend(_split_gap(s, began, prev, nxt))
+            continue
         if prev and nxt:
             # same kind on both sides -> that kind. Mains on one side and an outage on the other: the outage
             # fills the whole gap (power drops at once when mains fail; it only ends when data resumes).
@@ -317,6 +368,19 @@ def link_battery(segs: list[Segment]) -> list[Segment]:
         if cur.kind == "outage" and cur.end_estimated() and cur.soc_end is not None and cur.soc_start is not None:
             cur.soc_end = min(cur.soc_end, cur.soc_start)       # no mains: an estimated end cannot be above the start
     return segs
+
+
+def join_blips(segs: list[Segment]) -> list[Segment]:
+    """Make one block of two same-kind blocks that only a very short one separates (a flicker of the mains, or a stray
+    sample of another device after sleeping): on a graph it is too thin to see and just splits the block. Takes and
+    returns merged segments. A short block at either end (an outage that just started) and marked time stay."""
+    segs = list(segs)
+    for i in range(1, len(segs) - 1):
+        a, s, b = segs[i - 1], segs[i], segs[i + 1]
+        if (s.seconds < BLIP_MAX and not s.manual_spans and s.kind != "nodata" and a.kind == b.kind != "nodata"
+                and a.kind != s.kind and abs(s.start - a.end) <= 1 and abs(b.start - s.end) <= 1):
+            segs[i] = replace(s, kind=a.kind, soc_start=a.soc_end, soc_end=b.soc_start)   # its own level may be stray
+    return merge_same_kind(segs)
 
 
 def slice_segments(segs: list[Segment], t0: float, t1: float) -> list[Segment]:

@@ -10,8 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from ecoflow_app.power import (apply_marks, drop_stale_samples, fill_gaps, grid_segments, link_battery,  # noqa: E402
-                               merge_same_kind, resolve_marks, state_since)
+from ecoflow_app.power import (apply_marks, drop_stale_samples, fill_gaps, grid_segments, join_blips,  # noqa: E402
+                               link_battery, merge_same_kind, resolve_marks, state_since)
 from ecoflow_app.schedule import day_segments  # noqa: E402
 
 OUT = ROOT / "android" / "app" / "src" / "test" / "resources" / "golden.json"
@@ -26,10 +26,15 @@ def random_rows(seed: int) -> list[tuple]:
         if rnd.random() < 0.03:
             grid = 1 - grid
         step = rnd.choice([30, 30, 40, 60, 90]) if rnd.random() > 0.04 else rnd.randint(200, 9000)
-        soc = min(100.0, max(1.0, soc + (rnd.uniform(0, 0.6) if grid else -rnd.uniform(0, 0.5)) * step / 40))
+        change = (rnd.uniform(0, 0.6) if grid else -rnd.uniform(0, 0.5)) * step / 40
+        if step >= 200:                                   # unrecorded: anything from recharged to well drained
+            change = rnd.choice([change, 0.0, -rnd.uniform(0, 6), -rnd.uniform(6, 30)])
+        soc = min(100.0, max(1.0, soc + change))
         src = "a" if rnd.random() < 0.7 else "b"
         power = 300 if grid else 0
         rows.append((t, round(soc, 3), power, rnd.randint(20, 400), power, 100, 300, 28, grid, src))
+        if rnd.random() < 0.02:         # the mains flicker: one sample of the other state
+            rows.append((t + 12, round(soc, 3), 0 if grid else 300, 50, 0 if grid else 300, 50, 300, 28, 1 - grid, src))
         if rnd.random() < 0.02:         # the same source later reports exactly this state again
             later = t + rnd.randint(700, 3000)
             rows.append((later, round(soc, 3), power, 50, power, 50, 300, 28, grid, src))
@@ -67,7 +72,7 @@ def build() -> dict:
         now = rows[-1][0] + (60 if seed % 2 else 5000)
         raw = grid_segments(drop_stale_samples(rows), t0, t1, now)
         marks = random_marks(seed, raw) if seed > 2 else []
-        segs = link_battery(merge_same_kind(fill_gaps(apply_marks(raw, resolve_marks(marks)))))
+        segs = link_battery(join_blips(merge_same_kind(fill_gaps(apply_marks(raw, resolve_marks(marks))))))
         part = rows[:len(rows) * seed // 6]                      # different end points -> different current states
         history.append({"rows": [list(r) for r in rows], "marks": [list(m) for m in marks], "t0": t0, "t1": t1, "now": now, "segments": pack(segs),
                         "state_rows": len(part), "state": list(state_since(part))})

@@ -177,6 +177,14 @@ Syncing (folder or GitHub) also carries each install's `settings.json` and `sche
 No passwords or tokens are ever written to the store. A change is synced a few seconds after you make it; other
 devices pick it up at their next sync (5 minutes for a folder, 30 minutes for GitHub).
 
+Blocks of the same kind separated only by something shorter than 2 minutes are drawn (and counted) as one.
+
+**Estimates for unrecorded time** use the battery where it can tell. When the readings stop on mains, the drop in
+battery level across the gap (drain fitted to recorded outages, at the load seen next to it) dates the start of the
+outage: it runs up to the first reading after the gap, whether that one still shows an outage or the power has just
+returned. If the battery rose, the gap is short, a full-battery sag explains the drop, or the gap follows a recorded
+outage, the neighbouring data decides as before.
+
 ### Marking stretches without data
 Where nothing was recorded the graphs guess. You can say what really happened: on a computer click a grey or estimated
 block in *Time without electricity*; on Android tap it in *Statistics*. Choose **electricity** or **no electricity**
@@ -206,16 +214,18 @@ The app does not reload the page or pass the site's security check for you.
   *Statistics* (real and planned outages, power and battery graphs - tap or drag on a graph for details) and
   *Settings*. It only monitors; rules are changed on a computer. While open it reads the unit every few seconds.
 - **Set up:** in *Settings* connect the EcoFlow account (with the serial number), then the data repository with a
-  fine-grained token for it (**Contents: Read and write** to share the marks you make on the phone; Read-only is
-  enough otherwise). Each connection is checked before it is saved. Then add the widget. Secrets are encrypted with
-  the Android keystore. The phone writes only its own folder (`marks.json`, `peer.json`).
+  fine-grained token for it (**Contents: Read and write**, so the computers get the phone's readings and marks;
+  with Read-only the phone only receives and the devices can disagree about times only the phone saw). Each connection is checked before it is saved. Then add the widget. Secrets are encrypted with
+  the Android keystore. The phone writes only its own folder (hour files of
+  readings, `marks.json`, `peer.json`), readings at most every 10 minutes or when you refresh.
 - The screens are a bundled page (`android/app/src/main/assets/app`) drawn from `Model.java`'s data; it loads
   nothing from the network.
 - **Freshness:** while the screen is on the widget updates every 30 seconds (repository every 5 minutes) through a
   foreground service; Android cannot tell an app that its widget is in view. With the screen off, or the switch in
   *Settings* off, it is every 15 minutes at best. If updates stop, set the app's battery use to Unrestricted.
   Live values come straight from EcoFlow; history and schedule from the repository (the PC syncs every 30 min).
-  The ↻ button spins while it refreshes and a new time slides in. The phone's own readings stay on the phone and cover times when no PC was recording.
+  The ↻ button spins while it refreshes and a new time slides in. The phone's own readings cover times when no PC
+  was recording; the computers get them at their next sync (also right after waking up).
 - **Updating without reinstalling** needs a stable signing key, otherwise each build has a new one and Android
   requires uninstalling first. Create it once and keep the file private:
   `keytool -genkeypair -keystore release.jks -alias ecoflow -keyalg RSA -keysize 2048 -validity 10000`

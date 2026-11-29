@@ -37,7 +37,7 @@ public class RefreshJob extends JobService {
         new Thread(() -> {
             Context ctx = getApplicationContext();
             try {
-                Refresher.run(ctx);
+                Refresher.run(ctx, params.getJobId() == ONCE);
                 if (params.getJobId() == ONCE) WidgetProvider.refreshDone(ctx);
                 else WidgetProvider.renderAll(ctx);
                 Thread.sleep(WidgetProvider.FLASH_MS + 500);       // stay alive until the highlight is removed

@@ -7,7 +7,8 @@ final class Refresher {
     private Refresher() {
     }
 
-    static synchronized String run(Context ctx) {
+    /** `asked` = the user wants it now: new readings are uploaded without waiting for their turn. */
+    static synchronized String run(Context ctx, boolean asked) {
         Store store = new Store(ctx);
         StringBuilder problems = new StringBuilder();
         if (store.liveConfigured()) {
@@ -21,19 +22,20 @@ final class Refresher {
             }
         }
         if (store.configured()) {
-            String error = repository(store);
+            String error = repository(store, asked);
             if (!error.isEmpty()) problems.append("Repository: ").append(error).append('\n');
         }
         return problems.toString().trim();
     }
 
-    /** Download what changed in the repository. Returns the problem, or "". */
-    static String repository(Store store) {
+    /** Download what changed in the repository and upload what is new here. Returns the download problem, or "". */
+    static String repository(Store store, boolean asked) {
         try {
             Repo.sync(store);
             store.put("repoAt", String.valueOf(System.currentTimeMillis() / 1000));
             store.put("repoError", "");
-            Repo.pushMarks(store);              // retried here until it works; its problem is shown in the app
+            Repo.pushMarks(store);              // retried here until it works; problems are shown in the app
+            Repo.pushReadings(store, asked);
             return "";
         } catch (Exception e) {
             store.put("repoError", message(e));

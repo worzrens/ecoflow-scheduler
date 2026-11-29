@@ -19,8 +19,8 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
 from .analytics import fmt_energy
 from .charts import CARD, CARD2, GREEN, GRID, MUTED, ORANGE, TEXT
 from .controller import Controller
-from .power import (MAX_GAP, Segment, apply_marks, fill_gaps, grid_segments, link_battery, merge_same_kind, outage_count,
-                    outage_seconds, resolve_marks, slice_segments)
+from .power import (MAX_GAP, Segment, apply_marks, fill_gaps, grid_segments, join_blips, link_battery, merge_same_kind,
+                    outage_count, outage_seconds, resolve_marks, slice_segments)
 from .schedule import count_of, seconds_of
 
 BLANK = CARD                # "no electricity" is drawn as the empty card colour
@@ -490,7 +490,7 @@ class OutageCard(QFrame):
         self.legend.setObjectName("muted")
         lay.addWidget(self.legend)
         self.chart = OutageTimeline("real")
-        self.chart.mark_requested.connect(ctrl.add_mark)      # marks_changed then redraws the statistics
+        self.chart.mark_requested.connect(ctrl.add_mark)      # history_changed then redraws the statistics
         lay.addWidget(self.chart, 1)
 
     def _legend(self, overlay: bool) -> str:
@@ -515,7 +515,7 @@ class OutageCard(QFrame):
         raw = grid_segments(rows, context.timestamp(), end.timestamp(), now)
         self.chart.gaps = [(s.start, s.end) for s in raw if s.kind == "nodata"]
         marked = apply_marks(raw, resolve_marks(self.ctrl.history.marks()))
-        estimated = link_battery(merge_same_kind(fill_gaps(marked)))
+        estimated = link_battery(join_blips(merge_same_kind(fill_gaps(marked))))
         whole = slice_segments(estimated, first.timestamp(), end.timestamp())
         days = _day_infos(first, ndays, whole)
         configured = self.ctrl.schedule_configured

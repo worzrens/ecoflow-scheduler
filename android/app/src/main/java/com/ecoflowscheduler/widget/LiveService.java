@@ -151,7 +151,7 @@ public class LiveService extends Service {
                 if (!current()) return;
                 long synced = Long.parseLong(store.get("repoAt", "0"));
                 if (store.configured() && System.currentTimeMillis() / 1000 - synced >= REPO_EVERY) {
-                    Refresher.repository(store);
+                    Refresher.repository(store, false);
                 }
                 WidgetProvider.renderAll(ctx);
                 Thread.sleep(LIVE_EVERY_MS);
