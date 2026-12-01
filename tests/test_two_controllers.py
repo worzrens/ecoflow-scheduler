@@ -14,10 +14,10 @@ RULES = RulesConfig(default_watts=1200, schedule=[], dynamic=Dynamic(True, 85, 1
 
 
 def test_band_follows_device_not_local_memory():
-    # soc inside the 85..87 band: whatever the device does is kept, regardless of each copy's own state
+    # soc inside the 83..85 band: whatever the device does is kept, regardless of each copy's own state
     for cur, want in ((1200, 1200), (300, 300)):
         for local_below in (True, False):
-            w, _, _ = effective_watts(RULES, NOON, 86.0, local_below, cur)
+            w, _, _ = effective_watts(RULES, NOON, 84.0, local_below, cur)
             assert w == want, (cur, local_below, w)
 
 
@@ -28,7 +28,7 @@ def test_two_controllers_never_flip_flop_in_band():
         memory = [True, False]            # deliberately different local state on the two "PCs"
         changes = 0
         for _ in range(500):
-            soc = random.uniform(85.3, 86.6)   # whole time inside the hysteresis band (even with jitter)
+            soc = random.uniform(83.3, 84.6)   # whole time inside the hysteresis band (even with jitter)
             for i in (0, 1):                   # each copy reads the same device value, then maybe sends
                 w, _, memory[i] = effective_watts(RULES, NOON, soc + random.uniform(-0.05, 0.05), memory[i], limit)
                 if w != limit:
@@ -39,7 +39,7 @@ def test_two_controllers_never_flip_flop_in_band():
 def test_two_controllers_converge_across_threshold():
     random.seed(2)
     limit, memory, changes = 300, [False, False], 0
-    socs = [90, 88, 86, 85.5, 84.9, 84, 85.2, 86, 86.9, 87.1, 88, 90]  # dips below 85 then recovers
+    socs = [90, 86, 84, 83.5, 82.9, 82, 83.2, 84, 84.9, 85.1, 86, 90]  # dips below 83 then recovers
     for soc in socs:
         for _ in range(3):  # a few polls per level, copies slightly out of step
             for i in (0, 1):
@@ -47,7 +47,7 @@ def test_two_controllers_converge_across_threshold():
                 if w != limit:
                     limit, changes = w, changes + 1
     assert limit == 300
-    assert changes == 2, changes     # one drop to 1200 when below 85, one return to 300 above 87 - no extra flips
+    assert changes == 2, changes     # one drop to 1200 when below 83, one return to 300 at 85 - no extra flips
 
 
 class FakeClient:

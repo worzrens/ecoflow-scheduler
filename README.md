@@ -20,7 +20,7 @@ For development, `.env` (`EF_EMAIL`, `EF_PASSWORD`, `EF_SN`, `EF_API_HOST`) is u
 
 1. Temporary rule - X watts for N minutes/hours, then back to the normal rules
 2. Schedule - windows with days, from/to (may cross midnight) and watts; first match wins
-3. Dynamic - X1 W while battery < Y %, X2 W afterwards (2 % hysteresis)
+3. Dynamic - X1 W while battery < Y %, X2 W from Y % up (back to X1 only below Y - 2 %)
 4. Default watts
 
 Limits: 200-2900 W. The engine compares the device limit on every update and re-sends only on mismatch.

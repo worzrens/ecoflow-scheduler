@@ -44,10 +44,10 @@ def test_dynamic_with_hysteresis():
     c = RulesConfig(schedule=[], dynamic=Dynamic(True, 80, 1500, 300, hysteresis=2, soc_low=0))
     below = False
     seq = []
-    for soc in [50, 79, 80, 81, 82, 81, 79]:
+    for soc in [50, 79, 80, 81, 79, 78, 77.9]:
         w, _, below = effective_watts(c, D(12), soc, below)
         seq.append(w)
-    assert seq == [1500, 1500, 1500, 1500, 300, 300, 1500]
+    assert seq == [1500, 1500, 300, 300, 300, 300, 1500]     # switches at 80, back only under 78
 
 
 def test_schedule_beats_dynamic():
@@ -75,10 +75,10 @@ def test_short_reason_icons():
 def test_three_dynamic_tiers():
     c = RulesConfig(schedule=[], dynamic=Dynamic())          # 0-60 % 1800 W, 60-85 % 1200 W, 85-100 % 300 W
     w = lambda soc, st=0, cur=None: effective_watts(c, D(12), soc, st, cur)
-    assert [w(s)[0] for s in (10, 59, 63, 80, 84, 89, 100)] == [1800, 1800, 1200, 1200, 1200, 300, 300]
-    # inside a band the device value decides, so two copies never flip-flop
-    assert w(61, 0, 1800)[0] == 1800 and w(61, 2, 1200)[0] == 1200
-    assert w(86, 0, 1200)[0] == 1200 and w(86, 0, 300)[0] == 300
+    assert [w(s)[0] for s in (10, 57, 60, 80, 84.9, 85, 100)] == [1800, 1800, 1200, 1200, 1200, 300, 300]
+    # inside a band (under a boundary) the device value decides, so two copies never flip-flop
+    assert w(59, 0, 1800)[0] == 1800 and w(59, 2, 1200)[0] == 1200
+    assert w(84, 0, 1200)[0] == 1200 and w(84, 0, 300)[0] == 300
     assert "SOC < 60%" in w(10)[1] and "SOC < 85%" in w(70)[1] and "SOC >= 85%" in w(95)[1]
     from ecoflow_app.rules import describe_rules
     text = describe_rules(c, D(12), 70.0, 1)[2][1]

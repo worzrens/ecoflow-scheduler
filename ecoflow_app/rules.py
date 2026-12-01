@@ -92,7 +92,8 @@ def effective_watts(cfg: RulesConfig, now: datetime, soc: float | None,
                     below_state: int = 0, cur_limit: int | None = None) -> tuple[int, str, int]:
     """Priority: temporary > schedule (first match) > dynamic > default.
 
-    Returns (watts, reason, new_tier); `below_state` is the previous tier index. Inside the hysteresis band the dynamic rule keeps
+    Returns (watts, reason, new_tier); `below_state` is the previous tier index. The dynamic rule steps up exactly at a
+    boundary and steps back only once the battery is `hysteresis` % under it. Inside that band it keeps
     whatever the DEVICE is currently doing (cur_limit), so several controllers with equal rules
     agree without sharing any state; below_state is only the fallback when the device value is
     neither of the two dynamic watts.
@@ -103,9 +104,9 @@ def effective_watts(cfg: RulesConfig, now: datetime, soc: float | None,
     if d.enabled and soc is not None:
         new = 0
         for i, b in enumerate(bounds):
-            if soc >= b + d.hysteresis:
+            if soc >= b:
                 above = True
-            elif soc < b:
+            elif soc < b - d.hysteresis:
                 above = False
             elif cur_limit is not None and cur_limit == levels[i] != levels[i + 1]:   # in the band: follow the device
                 above = False
