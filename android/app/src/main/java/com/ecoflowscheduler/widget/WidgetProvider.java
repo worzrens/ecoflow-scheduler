@@ -251,6 +251,7 @@ public class WidgetProvider extends AppWidgetProvider {
             }
         }
         v.setTextViewText(R.id.off, "No power " + (estimated >= 60 ? "~" : "") + Chart.duration(off));
+        v.setViewVisibility(R.id.off, off >= 60 ? View.VISIBLE : View.GONE);     // nothing to say without an outage
         v.setTextViewText(R.id.planned, hasSchedule ? "Planned " + Chart.duration(planned) : "No schedule");
         v.setTextViewText(R.id.date, day != null
                 ? new SimpleDateFormat("EEE d MMM", Locale.ENGLISH).format(new Date(day.start * 1000)) : "7 days");
