@@ -64,3 +64,26 @@ jobs:
       - run: ditto -c -k --keepParent dist/EcoFlowScheduler.app EcoFlowScheduler-macos.zip
       - uses: actions/upload-artifact@v4
         with: { name: EcoFlowScheduler-macos, path: EcoFlowScheduler-macos.zip }
+
+  release:
+    # one rolling release: replaced only after all three builds of a push to main have passed
+    needs: [android, windows, macos]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: dist, merge-multiple: true }
+      - name: Replace the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv dist/EcoFlowWidget-*.apk dist/EcoFlowWidget.apk    # fixed names keep the download links stable
+          ls -l dist
+          test -f dist/EcoFlowScheduler.exe -a -f dist/EcoFlowScheduler-macos.zip -a -f dist/EcoFlowWidget.apk
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest dist/* --target "$GITHUB_SHA" --latest --title "Latest build $GITHUB_RUN_NUMBER" \
+            --notes "Built from $GITHUB_SHA. Windows: EcoFlowScheduler.exe - macOS (Apple Silicon): EcoFlowScheduler-macos.zip - Android: EcoFlowWidget.apk"
