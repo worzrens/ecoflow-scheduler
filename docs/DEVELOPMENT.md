@@ -76,7 +76,8 @@ Also: `ef_set_ac_power.py <watts>` (one-off setter) and `probe.py` (raw message 
   History rows without a grid flag are classified by AC input power.
 - **History:** `history.db` keeps 7 days of samples, one per 30 s. After sleep the app reconnects by itself.
 - **Two controllers:** every copy compares the unit's reported limit with its rule result and sends only on a mismatch.
-  Inside the dynamic hysteresis band a copy keeps what the unit is doing, so equal rules always agree. Temporary rules
+  When the limit is changed by someone else, a copy with syncing on first fetches the others' settings
+  (`RuleEngine.ask_others`). Inside the dynamic hysteresis band a copy keeps what the unit is doing, so equal rules always agree. Temporary rules
   are synced like the other rules.
 - **Sync files:** `ecoflow-history/<serial>/<machine id>/` holds power history (`<UTC day>.jsonl` in a folder,
   `<UTC hour>.jsonl` on GitHub), `settings.json`, `schedule.json` and `marks.json`. Files older than about 9 days are

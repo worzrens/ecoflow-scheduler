@@ -124,7 +124,9 @@ Syncing shares, between your own installs:
 - charging rules, the temporary rule, the automation switch and the outage region and queue (the newest change wins),
 - the saved outage schedule.
 
-Passwords and tokens are never shared. Each install writes only its own files.
+Passwords and tokens are never shared. Each install writes only its own files. A rule change is published at once; a
+computer that sees the unit's limit changed by someone else checks for it (after about 10 seconds) before overriding.
+Update all your computers together, as older versions do not wait.
 
 | | Shared folder | Private GitHub repository |
 |---|---|---|

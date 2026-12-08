@@ -14,6 +14,8 @@ from .settings import save_rules
 RESEND_AFTER = 90  # seconds before re-sending the same command
 GUARD_MAX_SENDS = 4    # more than this many commands ...
 GUARD_WINDOW = 600     # ... within this many seconds => another controller is probably fighting us
+HOLD_MAX = 60          # longest wait for news from the other devices before overriding somebody else's limit
+SLEEP_GAP = 600        # readings resume after this long: what we last saw says nothing any more
 
 
 class RuleEngine(QObject):
@@ -30,6 +32,11 @@ class RuleEngine(QObject):
         self._sent: tuple[int, float] | None = None
         self._sends: deque[float] = deque()
         self.guard_tripped = False
+        # set by the controller: starts a look at the other devices' settings, False if there is no way to
+        self.ask_others = None
+        self._seen: int | None = None            # the unit's limit at the previous look
+        self._mine: deque[tuple[int, float]] = deque(maxlen=8)      # limits we sent, and when
+        self._hold_until = 0.0
         self.effective = (rules.default_watts, "Default")
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.evaluate)
@@ -42,6 +49,8 @@ class RuleEngine(QObject):
         self._sent = None
         self._sends.clear()
         self.guard_tripped = False  # the user acted: resume
+        self._hold_until = 0.0      # and the new rules apply at once
+        self._seen = self.last.cfg_limit if self.last else None
         if local and persist:
             self.saved.emit()
         self.evaluate()
@@ -50,7 +59,14 @@ class RuleEngine(QObject):
         return describe_rules(self.rules, datetime.now(), self.last.soc if self.last else None, self._below,
                               self.last.cfg_limit if self.last else None)
 
+    def peers_checked(self):
+        """The look at the other devices is over (whatever it found): apply our rules again."""
+        self._hold_until = 0.0
+        self.evaluate()
+
     def on_telemetry(self, t: Telemetry):
+        if self.last and t.ts - self.last.ts > SLEEP_GAP:
+            self._seen = None
         self.last = t
         self.evaluate()
 
@@ -67,14 +83,22 @@ class RuleEngine(QObject):
             self.changed.emit(w, reason)
         if not (r.automation_enabled and self.client and self.last):
             return
-        if self.last.cfg_limit == w:
-            self._sent = None
+        now = time.time()
+        moved, self._seen = cur != self._seen, cur
+        if cur == w:
+            self._sent, self._hold_until = None, 0.0
+            return
+        # Our rules changing is ours to send at once. The unit's limit changing by someone else's hand may be another
+        # device's newer rule (a temporary one, say) that has not reached us yet: look before overriding it.
+        ours = any(v == cur and now - at < RESEND_AFTER for v, at in self._mine)
+        if moved and not ours and self.ask_others and self.ask_others():
+            self._hold_until = now + HOLD_MAX
+        if now < self._hold_until:
             return
         if self._sent and self._sent[0] == w and time.time() - self._sent[1] < RESEND_AFTER:
             return
         if self.guard_tripped:
             return
-        now = time.time()
         while self._sends and now - self._sends[0] > GUARD_WINDOW:
             self._sends.popleft()
         if len(self._sends) >= GUARD_MAX_SENDS:
@@ -86,3 +110,4 @@ class RuleEngine(QObject):
         if self.client.set_ac_limit(w):
             self._sent = (w, now)
             self._sends.append(now)
+            self._mine.append((w, now))

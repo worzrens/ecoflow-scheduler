@@ -397,12 +397,13 @@ def sync_once(history: History, store, sn: str | None = None, machine_id: str | 
         say("Connecting to GitHub..." if tr.kind == "github" else "Opening the shared folder...")
         tr.check()
         say("Connected - sending your samples...")
+        publish(history, tr, docs or {})          # settings first: another device may be waiting for them
         res.exported = export_new(history, tr)
         say("Syncing - reading the other devices...")
         got = import_peers(history, tr)
         res.imported = sum(n for _, n in got.values())
         res.peers = [label for label, _ in got.values()]
-        publish(history, tr, {shared.SCHEDULE_FILE: shared.schedule_doc(history), **own_marks(history), **(docs or {})})
+        publish(history, tr, {shared.SCHEDULE_FILE: shared.schedule_doc(history), **own_marks(history)})
         res.peer_settings, res.schedule_rows, res.marks = read_shared(history, tr)
     except (OSError, ValueError, KeyError) as e:     # requests' errors are OSErrors too
         res.error = str(e)

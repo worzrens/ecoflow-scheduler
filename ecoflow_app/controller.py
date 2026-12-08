@@ -20,6 +20,8 @@ from .storage import History
 
 STALE_AFTER = 60  # seconds without telemetry -> treated as offline
 WAKE_GAP = 600    # a pause in the readings this long -> sync without waiting for the timer
+PEER_WAIT = 10_000      # ms before looking: the device that changed the limit needs a moment to publish why
+PUBLISH_SOON = 1000     # ms after a rule change here, so that the others find it when they look
 
 
 class Controller(QObject):
@@ -55,6 +57,11 @@ class Controller(QObject):
         self._soon.setSingleShot(True)
         self._soon.timeout.connect(self.sync_now)
         self.engine.saved.connect(self._on_local_change)
+        self._peer_check = QTimer(self)         # look at the others after someone else changed the unit's limit
+        self._peer_check.setSingleShot(True)
+        self._peer_check.timeout.connect(self.sync_now)
+        self._check_wanted = self._checking = self._sync_again = False
+        self.engine.ask_others = self._ask_others
         # automatic sharing of power history, settings and the schedule with other installs (see sync.py)
         self.sync_result: sync.SyncResult | None = None
         self._sync_busy = False
@@ -100,7 +107,14 @@ class Controller(QObject):
 
     def _on_local_change(self):
         self._note_shared()
-        self._soon.start(5000)
+        self._soon.start(PUBLISH_SOON)
+
+    def _ask_others(self) -> bool:
+        if sync.make_transport(self.settings) is None:
+            return False
+        self._check_wanted = True
+        self._peer_check.start(PEER_WAIT)
+        return True
 
     def _apply_shared(self, docs: list[dict]):
         """Take over the sections another install changed more recently than we did."""
@@ -252,9 +266,14 @@ class Controller(QObject):
     # ---- history sharing
     def sync_now(self):
         tr = sync.make_transport(self.settings)
-        if tr is None or self._sync_busy:
+        if tr is None:
+            return
+        if self._sync_busy:
+            self._sync_again = True             # what asked for this may be newer than the running round
             return
         self._sync_busy = True
+        if self._check_wanted and not self._peer_check.isActive():
+            self._check_wanted, self._checking = False, True
         docs = {shared.SETTINGS_FILE: shared.settings_doc(self._note_shared())}
         threading.Thread(target=self._sync_worker, args=(tr, docs), daemon=True, name="ecoflow-sync").start()
 
@@ -269,6 +288,12 @@ class Controller(QObject):
         self._sync_busy = False
         self.sync_result = res
         self._apply_shared(res.peer_settings)
+        if self._checking:
+            self._checking = False
+            self.engine.peers_checked()
+        if self._sync_again:
+            self._sync_again = False
+            QTimer.singleShot(0, self.sync_now)
         if res.marks or res.imported:
             self.history_changed.emit()
         if res.schedule_rows:
