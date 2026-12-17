@@ -17,12 +17,13 @@ import android.os.PowerManager;
 
 /**
  * Keeps the widget current while the screen is on: a reading from the unit as soon as the screen lights up and then
- * every 30 seconds, the repository every 5 minutes. Nothing runs while the screen is off. Android cannot tell an app
+ * every 30 seconds (up to every 10 when the battery runs low, see Cadence), the repository every 5 minutes. The service
+ * reads nothing while the screen is off. Android cannot tell an app
  * that its widget is being looked at, so "screen on" is the closest there is; staying alive for that needs a
  * foreground service.
  */
 public class LiveService extends Service {
-    private static final long LIVE_EVERY_MS = 30_000, REPO_EVERY = 300;
+    private static final long REPO_EVERY = 300;
     private static final String CHANNEL = "live";
 
     private BroadcastReceiver screen;
@@ -63,8 +64,13 @@ public class LiveService extends Service {
         screen = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) pause();
-                else resume();
+                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                    pause();
+                    // a low battery is still watched, less often (off the main thread: it reads the saved history)
+                    new Thread(() -> RefreshJob.watchLow(getApplicationContext()), "ecoflow-widget-low").start();
+                } else {
+                    resume();
+                }
             }
         };
         IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_ON);
@@ -121,8 +127,10 @@ public class LiveService extends Service {
         Store store = new Store(ctx);
         EcoFlow session = null;
         String account = "";
+        Segments.Row last = null;                        // sets the pace
         try {
             while (current()) {
+                long started = System.currentTimeMillis();
                 if (!wanted(ctx)) {
                     stopSelf();
                     return;
@@ -138,7 +146,8 @@ public class LiveService extends Service {
                                     store.secret("password"), store.get("sn", ""));
                             account = now;
                         }
-                        store.addLive(session.read());
+                        last = session.read();
+                        store.addLive(last);
                         store.put("liveError", "");
                     } catch (InterruptedException e) {
                         return;
@@ -154,7 +163,9 @@ public class LiveService extends Service {
                     Refresher.repository(store, false);
                 }
                 WidgetProvider.renderAll(ctx);
-                Thread.sleep(LIVE_EVERY_MS);
+                int every = last == null ? Cadence.NORMAL : Cadence.screenOn(last.soc, last.mains());
+                // the interval counts from the start of the round, reading the unit takes a few seconds of it
+                Thread.sleep(Math.max(2_000, every * 1000L - (System.currentTimeMillis() - started)));
             }
         } catch (InterruptedException ignored) {
             // the screen went off

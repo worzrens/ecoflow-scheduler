@@ -156,7 +156,10 @@ outage schedule come from the repository, so they need syncing set up on a compu
 the phone, but then your computers never receive its readings and marks, and they can disagree.
 
 **Updates:** with the screen on, the widget refreshes every 30 seconds (the repository every 5 minutes) through a
-background service. With the screen off, or auto update disabled in *Settings*, it is every 15 minutes at best. If
+background service. When the unit has no mains and 20 % or less left, this speeds up to every 10 seconds at 10 %, and
+with the screen off it is also read every 1-5 minutes (Android may delay that). Otherwise, with the screen off or auto
+update disabled in *Settings*, it is every 15 minutes at best. The unit's own percentage can drop much faster than usual
+near the end, so do not count on the last 20 %. If
 updates stop, set the app's battery use to *Unrestricted*.
 
 ## Development
