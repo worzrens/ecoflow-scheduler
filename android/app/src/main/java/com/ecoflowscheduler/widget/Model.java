@@ -66,12 +66,18 @@ final class Model {
                 realJson.put(new JSONArray().put(s.start).put(s.end).put(s.kind).put(num(s.socStart))
                         .put(num(s.socEnd)).put(num(s.outKwh)).put(estimated).put(s.manualSeconds()));
             }
+            List<Segments.Seg> plan = new ArrayList<>();
             for (Map.Entry<Long, String> e : data.schedule.entrySet()) {
                 if (e.getKey() + 43200 >= d0 && e.getKey() + 43200 < d1) {
-                    for (Segments.Seg s : Segments.scheduleDay(e.getKey(), e.getValue())) {
-                        planJson.put(new JSONArray().put(s.start).put(s.end).put(s.kind));
-                    }
+                    plan = Segments.scheduleDay(e.getKey(), e.getValue());
                 }
+            }
+            for (Segments.Seg s : plan) planJson.put(new JSONArray().put(s.start).put(s.end).put(s.kind));
+            // what the graphs draw: the schedule (or "no data") with the emergency outages over it
+            if (plan.isEmpty()) plan.add(new Segments.Seg(d0, d1, Segments.NODATA));
+            JSONArray expectedJson = new JSONArray();
+            for (Segments.Seg s : Segments.addEmergencies(plan, data.emergencies, d0, d1)) {
+                expectedJson.put(new JSONArray().put(s.start).put(s.end).put(s.kind).put(s.note));
             }
             double in = 0, used = 0;
             boolean has = false;
@@ -88,6 +94,7 @@ final class Model {
                 }
             }
             days.put(new JSONObject().put("start", d0).put("end", d1).put("real", realJson).put("plan", planJson)
+                    .put("expected", expectedJson)
                     .put("inKwh", num(in)).put("outKwh", num(used)).put("hasData", has));
         }
         return out.put("days", days);

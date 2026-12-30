@@ -3,6 +3,7 @@
 7 days   -> one full-height 24 h box per day (columns).
 1-3 days -> calendar layout: hour grid, wide day columns, event-like blocks with text.
 Real chart:     green = grid power, blank = outage, grey = no data (estimates are merged into the zones).
+Violet dashed outline = emergency outage reported for the user's address (either chart).
 Expected chart: green = power on, ORANGE DASHED OUTLINE without fill = planned outage, dotted = possible outage.
 The real chart can overlay the planned outages (orange dashed outlines) to compare how the day really went.
 """
@@ -26,6 +27,8 @@ from .schedule import count_of, seconds_of
 BLANK = CARD                # "no electricity" is drawn as the empty card colour
 NODATA = "#2c3038"
 OUTAGE_TEXT = "#f87171"
+VIOLET = "#c084fc"
+OFF_KINDS = ("outage", "maybe", "emergency")          # schedule kinds that get an outline
 RANGES = {"Today": 1, "3 days": 3, "7 days": 7}
 EXPECTED_RANGES = {"Today": (0, 1), "Today + tomorrow": (0, 2), "3 days": (2, 3), "7 days": (6, 7)}   # (days back, days shown)
 
@@ -51,13 +54,13 @@ class DayInfo:
 
 KIND_TEXT = {"grid": ("Electricity", GREEN), "outage": ("No electricity", OUTAGE_TEXT), "nodata": ("No data", MUTED)}
 PLAN_TEXT = {"grid": ("Power on", GREEN), "outage": ("Planned outage", ORANGE), "maybe": ("Possible outage", ORANGE),
-             "nodata": ("No schedule", MUTED)}
+             "emergency": ("Emergency outage", VIOLET), "nodata": ("No schedule", MUTED)}
 
 
 def _outline(kind: str, alpha: int = 255) -> QPen | None:
-    """Orange dashed outline for a planned outage, dotted for a possible one."""
-    c = QColor(ORANGE)
-    if kind == "outage":
+    """Dashed outline for a planned (orange) or emergency (violet) outage, dotted for a possible one."""
+    c = QColor(VIOLET if kind == "emergency" else ORANGE)
+    if kind in ("outage", "emergency"):
         pen = QPen(c, 1.8)
         pen.setDashPattern([4.0, 3.0])
         return pen
@@ -132,7 +135,7 @@ class OutageTimeline(QWidget):
         return QRectF(cx - w / 2, r.top(), w, r.height())
 
     def _fill_segment(self, p: QPainter, rect: QRectF, s: Segment):
-        color = {"grid": GREEN, "outage": BLANK, "maybe": GREEN, "nodata": NODATA}[s.kind]
+        color = {"grid": GREEN, "outage": BLANK, "maybe": GREEN, "emergency": BLANK, "nodata": NODATA}[s.kind]
         p.fillRect(rect, QColor(color))
 
     def _seg_rect(self, d: DayInfo, col: QRectF, s: Segment, inset: float = 0.0) -> QRectF:
@@ -160,7 +163,8 @@ class OutageTimeline(QWidget):
         """Solid outline around the planned block under the mouse where nothing real exists yet (the future)."""
         if not self._hover or self._hover[1] is not None or self._hover[0] != i:
             return
-        self._draw_outline(p, self._seg_rect(d, col, self._hover[3], 2.0), QPen(QColor(ORANGE), 2.0))
+        s = self._hover[3]
+        self._draw_outline(p, self._seg_rect(d, col, s, 2.0), QPen(QColor(PLAN_TEXT[s.kind][1]), 2.0))
 
     # ------------------------------------------------------------ painting
     def paintEvent(self, _):
@@ -329,11 +333,11 @@ class OutageTimeline(QWidget):
                             rect, back)
 
     def _planned_lines(self, s: Segment, d: DayInfo) -> list[tuple[str, str]]:
-        lines = [(PLAN_TEXT[s.kind][0], ORANGE), (self._range(s, d), TEXT), (fmt_hm(s.seconds), MUTED)]
+        lines = [(s.note or PLAN_TEXT[s.kind][0], PLAN_TEXT[s.kind][1]), (self._range(s, d), TEXT), (fmt_hm(s.seconds), MUTED)]
         if s.start > self.now:
             lines.append((f"Starts in {fmt_hm(s.start - self.now)}", MUTED))
         elif s.end > self.now:
-            lines.append((f"Ends in {fmt_hm(s.end - self.now)} (if on schedule)", MUTED))
+            lines.append((f"Ends in {fmt_hm(s.end - self.now)} ({'estimate' if s.kind == 'emergency' else 'if on schedule'})", MUTED))
         return lines
 
     def _paint_bubble(self, p: QPainter):
@@ -366,7 +370,9 @@ class OutageTimeline(QWidget):
                 lines.append(("Click to mark: electricity or outage", GREEN))
         elif s.detail:
             lines.append((s.detail, MUTED))
-        if sched is not None and sched.kind in ("outage", "maybe"):
+        if sched is not None and sched.kind == "emergency":
+            lines.append((f"Reported: {(sched.note or 'emergency outage').lower()} {self._range(sched, d)}", VIOLET))
+        elif sched is not None and sched.kind in OFF_KINDS:
             lines.append((f"Schedule: {PLAN_TEXT[sched.kind][0].lower()} {hhmm(sched.start)}–{hhmm(sched.end)}", ORANGE))
         elif self.overlay is not None and self.mode == "real" and s.kind == "outage":
             lines.append(("Schedule: no outage planned", MUTED))
@@ -434,7 +440,7 @@ class OutageTimeline(QWidget):
                 seg = next((s for s in d.segments if s.start <= t <= s.end), None)
                 if self.overlay and i < len(self.overlay):
                     sched = next((s for s in self.overlay[i].segments if s.start <= t <= s.end), None)
-        planned_only = seg is None and sched is not None and sched.kind in ("outage", "maybe")   # still in the future
+        planned_only = seg is None and sched is not None and sched.kind in OFF_KINDS   # still in the future
         self._hover = (i, seg, pos, sched) if seg is not None or planned_only else None
         clickable = seg is not None and self._zone(seg, self._time_at(i, pos)) is not None
         self.setCursor(Qt.PointingHandCursor if clickable else Qt.ArrowCursor)
@@ -513,6 +519,7 @@ class OutageCard(QFrame):
              f'<span style="color:{NODATA}">&#9632;</span> No data')
         if overlay:
             s += f' &nbsp;&nbsp; <span style="color:{ORANGE}">&#9633; Planned outage (schedule)</span>'
+            s += f' &nbsp;&nbsp; <span style="color:{VIOLET}">&#9633; Emergency outage</span>'
         return s
 
     def refresh(self):
@@ -541,7 +548,7 @@ class OutageCard(QFrame):
         if self.cb_overlay.isChecked() and configured:
             exp = self.ctrl.expected_segments(first.timestamp(), end.timestamp())
             overlay = _day_infos(first, ndays, exp)
-            planned = seconds_of(exp, "outage")
+            planned = seconds_of(self.ctrl.expected_segments(first.timestamp(), end.timestamp(), False), "outage")
         self.chart.set_data(days, now, overlay)
         self.legend.setText(self._legend(overlay is not None))
         total = outage_seconds(whole)
@@ -579,6 +586,7 @@ class ExpectedOutageCard(QFrame):
             f'<span style="color:{GREEN}">&#9632;</span> Power on &nbsp;&nbsp; '
             f'<span style="color:{ORANGE}">&#9633; Planned outage</span> &nbsp;&nbsp; '
             f'<span style="color:{ORANGE}">&#9676; Possible outage</span> &nbsp;&nbsp; '
+            f'<span style="color:{VIOLET}">&#9633; Emergency outage</span> &nbsp;&nbsp; '
             f'<span style="color:{NODATA}">&#9632;</span> No schedule (not fetched / not published / not saved)')
         self.legend.setObjectName("muted")
         lay.addWidget(self.legend)
@@ -610,17 +618,21 @@ class ExpectedOutageCard(QFrame):
                 if s.kind == "nodata":
                     s.note, s.detail = c.schedule_note(d.start, today.timestamp())
         self.chart.set_data(days, time.time())
-        planned, maybe, count = seconds_of(segs, "outage"), seconds_of(segs, "maybe"), count_of(segs, "outage")
-        saved = seconds_of(segs, "nodata") < (end - first).total_seconds()
+        plan = c.expected_segments(first.timestamp(), end.timestamp(), False)
+        planned, maybe, count = seconds_of(plan, "outage"), seconds_of(plan, "maybe"), count_of(plan, "outage")
+        emergency = seconds_of(segs, "emergency")
+        saved = seconds_of(plan, "nodata") < (end - first).total_seconds()
         self.lbl_caption.setText(f"Expected without electricity - {self.cmb.currentText()} · group {c.settings.outage_group}")
         self.lbl_value.setText(fmt_hm(planned) if planned > 0 else "None")
         if not saved:
             note = next((s.note for d in days for s in d.segments if s.kind == "nodata" and s.note), "no schedule")
-            self.lbl_sub.setText(note.lower())
+            self.lbl_sub.setText(note.lower() + (f" · {fmt_hm(emergency)} emergency" if emergency > 0 else ""))
             return
         sub = f"{count} planned outage{'s' if count != 1 else ''}" if count else "no outages planned"
         if maybe > 0:
             sub += f" · +{fmt_hm(maybe)} possible"
+        if emergency > 0:
+            sub += f" · {fmt_hm(emergency)} emergency"
         missing = sorted({s.note for d in days for s in d.segments if s.kind == "nodata" and s.note})
         if missing:
             sub += f" · " + ", ".join(m.lower() for m in missing)        # e.g. "not published yet"

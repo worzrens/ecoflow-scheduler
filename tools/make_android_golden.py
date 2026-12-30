@@ -12,10 +12,10 @@ sys.path.insert(0, str(ROOT))
 
 from ecoflow_app.power import (apply_marks, drop_stale_samples, fill_gaps, grid_segments, join_blips,  # noqa: E402
                                link_battery, merge_same_kind, resolve_marks, state_since)
-from ecoflow_app.schedule import day_segments  # noqa: E402
+from ecoflow_app.schedule import Emergency, add_emergencies, day_segments  # noqa: E402
 
 OUT = ROOT / "android" / "app" / "src" / "test" / "resources" / "golden.json"
-KIND = {"nodata": 0, "grid": 1, "outage": 2, "maybe": 3}
+KIND = {"nodata": 0, "grid": 1, "outage": 2, "maybe": 3, "emergency": 4}
 
 
 def random_rows(seed: int) -> list[tuple]:
@@ -78,7 +78,13 @@ def build() -> dict:
                         "state_rows": len(part), "state": list(state_since(part))})
     hours = "YYNNFSMGHYYNNNYYMMSFYYNY"
     day = 1_795_000_000
-    return {"history": history, "schedule": {"day": day, "hours": hours, "segments": pack(day_segments(day, hours), False)}}
+    h = 3600                                 # before the day, over several blocks, overlapping, past its end
+    emergencies = [Emergency(day - 5 * h, day + h // 3, "works"), Emergency(day + 3 * h, day + 6 * h + 600, "repair"),
+                   Emergency(day + 5 * h, day + 8 * h, "emergency"), Emergency(day + 22 * h, day + 30 * h, "repair")]
+    expected = add_emergencies(day_segments(day, hours), emergencies)
+    return {"history": history, "schedule": {"day": day, "hours": hours, "segments": pack(day_segments(day, hours), False),
+                                             "emergencies": [[e.start, e.end, e.kind] for e in emergencies],
+                                             "expected": [[s.start, s.end, KIND[s.kind], s.note] for s in expected]}}
 
 
 if __name__ == "__main__":

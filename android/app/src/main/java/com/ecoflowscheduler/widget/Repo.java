@@ -41,6 +41,8 @@ final class Repo {
         final List<Segments.Row> rows = new ArrayList<>();
         /** day (unix midnight) -> 24 state letters of the chosen group */
         final Map<Long, String> schedule = new TreeMap<>();
+        /** emergency outages at the user's address (found by a computer), sorted by start */
+        final List<Segments.Seg> emergencies = new ArrayList<>();
         /** manual marks of every device */
         final List<Segments.Mark> marks = new ArrayList<>();
         String region = "", group = "";
@@ -343,6 +345,24 @@ final class Repo {
                     published.put(ts, stamp);
                     d.schedule.put(ts, hours);
                 }
+            }
+        }
+        // emergency outages: per start time what was learned last
+        TreeMap<Long, JSONArray> latest = new TreeMap<>();
+        for (JSONObject s : schedules) {
+            JSONObject regions = s.optJSONObject("emergencies");
+            JSONObject groups = regions == null ? null : regions.optJSONObject(d.region);
+            JSONArray list = groups == null ? null : groups.optJSONArray(d.group);
+            for (int i = 0; list != null && i < list.length(); i++) {
+                JSONArray e = list.optJSONArray(i);
+                if (e == null || e.length() < 4) continue;
+                JSONArray known = latest.get(e.optLong(0));
+                if (known == null || e.optDouble(3, 0) > known.optDouble(3, 0)) latest.put(e.optLong(0), e);
+            }
+        }
+        for (JSONArray e : latest.values()) {
+            if (e.optLong(1) > e.optLong(0)) {
+                d.emergencies.add(Segments.emergency(e.optLong(0), e.optLong(1), e.optString(2)));
             }
         }
         return d;

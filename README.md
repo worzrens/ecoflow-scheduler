@@ -110,6 +110,11 @@ Recorded data always wins over a mark.
 the region and queue in *Settings > Outage schedule*. The schedule is read every 10 minutes, saved day by day, and shown
 as orange outlines; *Compare with schedule* draws it over the real outages.
 
+**Emergency outages** and repairs are not part of that schedule: DTEK publishes them per address. Enter your city, street
+and house in the same settings section to see them as violet outlines. They are looked up together with the schedule;
+only what is off right now is published, so an outage is recorded only if a computer was running while it lasted. The
+address is sent to the DTEK site. With syncing on, your other computers get it too, and the phone shows the outages found.
+
 If DTEK blocks the automatic fetch, the same settings section can take the schedule from your own browser (the app
 listens on `127.0.0.1:47321` only):
 - **Automatic:** install Violentmonkey or Tampermonkey and press *Install auto-send script*. Each visit of the DTEK page
@@ -121,8 +126,8 @@ listens on `127.0.0.1:47321` only):
 
 Syncing shares, between your own installs:
 - power history and manual marks,
-- charging rules, the temporary rule, the automation switch and the outage region and queue (the newest change wins),
-- the saved outage schedule.
+- charging rules, the temporary rule, the automation switch and the outage region, queue and address (the newest change wins),
+- the saved outage schedule and emergency outages.
 
 Passwords and tokens are never shared. Each install writes only its own files. A rule change is published at once; a
 computer that sees the unit's limit changed by someone else checks for it (after about 10 seconds) before overriding.
@@ -149,7 +154,7 @@ The Android app **monitors only**; rules are changed on a computer.
 
 - **App:** *Dashboard* (live battery and power), *Statistics* (outages, schedule and power graphs) and *Settings*.
 - **Widget** (about 4x4 cells, resizable): battery, input, charging, output and limit, plus a timeline for 1, 3 or
-  7 days. In 1d / 3d, swipe up and down on a short widget.
+  7 days. In 1d / 3d, swipe up and down; 1d goes on into tomorrow.
 
 **Setup:** in *Settings* connect the EcoFlow account, then the data repository, and add the widget. History and the
 outage schedule come from the repository, so they need syncing set up on a computer. A read-only token also works on

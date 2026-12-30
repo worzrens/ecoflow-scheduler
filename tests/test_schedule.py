@@ -106,3 +106,86 @@ def test_fetch_ok_blocked_and_broken_pages():
 def test_groups_and_regions_listed():
     assert len(schedule.GROUPS) == 12 and schedule.GROUPS[0] == "1.1" and schedule.GROUPS[-1] == "6.2"
     assert "odesa" in schedule.REGIONS and time.time() > 0
+
+
+# ---------------------------------------------------------------- emergency outages at one address
+NONE = {"sub_type": "", "start_date": "", "end_date": "", "type": "", "sub_type_reason": ["GPV4.1"]}
+REPAIR = {"sub_type": "Аварійні ремонтні роботи", "start_date": "20:30 21.11.2026", "end_date": "20:00 22.11.2026",
+          "type": "2", "sub_type_reason": ["GPV3.1"]}
+UTC2 = 7200
+
+
+def test_house_answer_tells_the_kinds_of_outage_apart():
+    def kind(reason, type_="2"):
+        got = schedule.parse_house({"data": {"12": {**REPAIR, "sub_type": reason, "type": type_}}}, "12", UTC2).outage
+        return got and got.kind
+    assert kind("Аварійні ремонтні роботи") == "repair"
+    assert kind("Екстренні відключення (Аварійне без застосування графіку погодинних відключень)") == "emergency"
+    assert kind("Стабілізаційне відключення (Згідно графіку погодинних відключень)") is None      # it is in the schedule
+    assert kind("Планові ремонтні роботи", "1") == "works"
+    got = schedule.parse_house({"data": {"7": NONE, "12/А": REPAIR}}, " 12/a ", UTC2)              # Latin a, lower case
+    assert got.outage == schedule.Emergency(DAY + int(20.5 * 3600), DAY + 86400 + 20 * 3600, "repair")
+    assert got.groups == ["3.1"]
+    assert schedule.parse_house({"data": {"7": NONE}}, "7", UTC2).outage is None
+    for answer in ({"data": {"7": NONE}}, {"data": []}, {"result": False}):
+        with pytest.raises(schedule.ScheduleError):
+            schedule.parse_house(answer, "99", UTC2)
+
+
+def test_names_are_matched_to_the_sites_spelling():
+    names = ["вул. Академічна", "пров. Академічний", "вул. Нова", "вул. Новосельського"]
+    assert schedule.find_name("академічна", names, "street") == "вул. Академічна"
+    assert schedule.find_name("вул. Нова", names, "street") == "вул. Нова"
+    assert schedule.find_name("Нова", names, "street") == "вул. Нова"                               # not Новосельського
+    with pytest.raises(schedule.ScheduleError, match="Several"):
+        schedule.find_name("Академічн", names, "street")
+    with pytest.raises(schedule.ScheduleError, match="does not know"):
+        schedule.find_name("Дерибасівська", names, "street")
+
+
+def test_address_lookup_uses_the_pages_token_and_spelling():
+    html = page(HOURS).replace("<script>", '<meta name="csrf-token" content="tok=="><script>DisconSchedule.streets = '
+                               '{"м. Одеса": ["вул. Академічна"]};', 1)
+    sess = FakeSession(200, html)
+    data = schedule.fetch("odesa", sess)
+    sent = {}
+
+    def post(url, data=None, headers=None, timeout=None):
+        sent.update(url=url, data=data, headers=headers)
+        return FakeResp(200, json.dumps({"result": True, "data": {"6": REPAIR}}))
+    sess.post = post
+    got = schedule.fetch_house("odesa", data, ("Одеса", "Академічна", "6"), sess)
+    assert got.outage.start == DAY + int(20.5 * 3600)
+    assert sent["url"] == "https://www.dtek-oem.com.ua/ua/ajax" and sent["headers"]["X-CSRF-Token"] == "tok=="
+    assert sent["data"]["data[0][value]"] == "м. Одеса" and sent["data"]["data[1][value]"] == "вул. Академічна"
+    sess.post = lambda *a, **k: FakeResp(200, "<html>check</html>")
+    with pytest.raises(schedule.ScheduleError, match="did not answer"):
+        schedule.fetch_house("odesa", data, ("Одеса", "Академічна", "6"), sess)
+
+
+def test_emergencies_cover_the_planned_timeline():
+    segs = schedule.build_segments({DAY: "NN" + "Y" * 22}, DAY, DAY + 2 * 86400)
+    h = 3600
+    got = schedule.add_emergencies(segs, [schedule.Emergency(DAY + h, DAY + 26 * h, "repair")])
+    assert [((s.start - DAY) / h, (s.end - DAY) / h, s.kind) for s in got] == \
+        [(0, 1, "outage"), (1, 26, "emergency"), (26, 48, "nodata")]
+    assert got[1].note == "Emergency repairs"
+    two = schedule.add_emergencies(segs, [schedule.Emergency(DAY + 5 * h, DAY + 6 * h, "repair"),
+                                          schedule.Emergency(DAY - 5 * h, DAY - h, "works")])
+    assert [s.kind for s in two] == ["outage", "grid", "emergency", "grid", "nodata"]
+
+
+def test_emergency_is_revised_closed_and_kept(tmp_path):
+    h = History(tmp_path / "h.db")
+    t = int(time.time())
+    rows = lambda: [r[2:5] for r in h.emergency_rows(0)]
+    first = schedule.Emergency(t - 3600, t + 3600, "repair")
+    assert h.emergency_seen("odesa", "4.1", first, t)
+    assert not h.emergency_seen("odesa", "4.1", first, t + 600)                    # nothing new: nothing to publish
+    later = schedule.Emergency(t - 3600, t + 7200, "repair")
+    assert h.emergency_seen("odesa", "4.1", later, t + 1200) and rows() == [(t - 3600, t + 7200, "repair")]
+    assert h.emergency_seen("odesa", "4.1", None, t + 1800)                        # gone from the site: power is back
+    assert rows() == [(t - 3600, t + 1800, "repair")]
+    assert not h.emergency_seen("odesa", "4.1", None, t + 2400)
+    assert h.emergency_seen("odesa", "4.1", schedule.Emergency(t + 3000, t + 9000, "emergency"), t + 3000)
+    assert len(rows()) == 2

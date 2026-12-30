@@ -17,24 +17,31 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * The widget's graphs, midnight to midnight. draw(): one row per day - the thick bar is what really happened
+ * The widget's graphs. draw(): one row per day - the thick bar is what really happened
  * (green = electricity, red = none, grey = no data), the thin bar under it the planned schedule. drawDay(): one day
- * top to bottom, with the planned outages as dashed outlines over what really happened.
+ * (or today and tomorrow in one piece) top to bottom, with the planned (orange) and emergency (violet) outages as
+ * dashed outlines over what really happened.
  */
 final class Chart {
     private static final int GREEN = Color.rgb(0x2e, 0xe6, 0x8a), RED = Color.rgb(0xe5, 0x53, 0x4b),
             ORANGE = Color.rgb(0xf5, 0x9e, 0x0b), EMPTY = Color.rgb(0x2a, 0x2e, 0x36),
             TEXT = Color.rgb(0xe8, 0xea, 0xed), MUTED = Color.rgb(0x8b, 0x93, 0xa1);
 
+    static final int VIOLET = Color.rgb(0xc0, 0x84, 0xfc);
+
     static final class Day {
         long start, end;
-        List<Segments.Seg> real = new ArrayList<>(), planned = new ArrayList<>();
+        long next;                 // the midnight inside, when tomorrow is attached (see withNext); else 0
+        boolean nextUnknown;       // tomorrow is attached but its schedule is not published
+        /** planned = the schedule; expected = the same with the emergency outages over it (this is drawn) */
+        List<Segments.Seg> real = new ArrayList<>(), planned = new ArrayList<>(), expected = new ArrayList<>();
     }
 
     static final class Model {
         final List<Day> days = new ArrayList<>();
         double realOutage, plannedOutage, estimated;
-        boolean hasSchedule, hasTomorrow;
+        boolean hasSchedule;
+        Day tomorrow;              // always there, also without a schedule
     }
 
     private Chart() {
@@ -67,8 +74,10 @@ final class Chart {
                     d.planned = Segments.scheduleDay(e.getKey(), e.getValue());
                 }
             }
+            d.expected = Segments.addEmergencies(d.planned, data.emergencies, d.start, d.end);
             boolean tomorrow = k == n;
-            if (tomorrow && d.planned.isEmpty()) break;
+            if (tomorrow) m.tomorrow = d;
+            if (tomorrow && d.expected.isEmpty()) break;
             if (!tomorrow) {
                 d.real = Segments.slice(real, d.start, d.end);
                 m.realOutage += Segments.secondsOf(d.real, Segments.OUTAGE);
@@ -77,10 +86,8 @@ final class Chart {
                     if (s.kind != Segments.OUTAGE) continue;
                     for (double[] x : s.est) m.estimated += x[1] - x[0];
                 }
-            } else {
-                m.hasTomorrow = true;
             }
-            m.hasSchedule |= !d.planned.isEmpty();
+            m.hasSchedule |= !d.expected.isEmpty();
             m.days.add(d);
         }
         return m;
@@ -105,25 +112,80 @@ final class Chart {
         return m.days.get(days - 1 - shown);
     }
 
-    /** The whole day, top to bottom; every 3 hours take `slicePx` pixels (see DayView). */
-    static Bitmap drawDay(Day d, int width, int slicePx, float density, long now) {
-        int height = DayView.SLICES * slicePx + Math.round(2 * DayView.PAD_DP * density);
+    /** Today with tomorrow attached, as one stretch: blocks run on over midnight. */
+    static Day withNext(Model m) {
+        Day today = m.days.get(0), d = new Day();
+        d.start = today.start;
+        d.end = m.tomorrow.end;
+        d.next = m.tomorrow.start;
+        d.nextUnknown = m.tomorrow.planned.isEmpty();
+        d.real = today.real;
+        d.planned.addAll(today.planned);
+        d.planned.addAll(m.tomorrow.planned);
+        d.planned = Segments.merge(d.planned);
+        d.expected.addAll(today.expected);
+        d.expected.addAll(m.tomorrow.expected);
+        d.expected = Segments.merge(d.expected);
+        return d;
+    }
+
+    /** The emergency outage going on now, or null. */
+    static Segments.Seg emergencyAt(Repo.Data data, long now) {
+        Segments.Seg found = null;
+        for (Segments.Seg s : data.emergencies) {
+            if (s.start <= now && now < s.end) found = s;
+        }
+        return found;
+    }
+
+    /** "18:30", or "31.12 18:30" when that is not today. */
+    static String clockOrDate(double ts, long today) {
+        return ts < midnight(today, 1) ? clock(ts)
+                : new SimpleDateFormat("d.MM HH:mm", Locale.ROOT).format(new Date((long) ts * 1000));
+    }
+
+    private static boolean off(int kind) {
+        return kind == Segments.OUTAGE || kind == Segments.MAYBE || kind == Segments.EMERGENCY;
+    }
+
+    /** The day top to bottom in `slices` parts of `slicePx` pixels (see DayView). */
+    static Bitmap drawDay(Day d, int width, int slicePx, int slices, float density, long now) {
+        int height = slices * slicePx + Math.round(2 * DayView.PAD_DP * density);
         Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         Typeface bold = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
-        float gutter = 32 * density, top = DayView.PAD_DP * density, h = DayView.SLICES * slicePx;
+        float gutter = 32 * density, top = DayView.PAD_DP * density, h = slices * slicePx;
         float gx = gutter, gw = width - gutter;
         double span = d.end - d.start;
 
         p.setTextSize(9 * density);
         p.setTextAlign(Paint.Align.RIGHT);
-        for (int hour = 0; hour <= 24; hour += 3) {
-            float y = top + h * hour / 24f;
-            p.setColor(Color.rgb(0x26, 0x2a, 0x31));
-            c.drawRect(gx, y, width, y + Math.max(1, density * 0.7f), p);
+        int hours = d.next > 0 ? 48 : 24;
+        for (int hour = 0; hour <= hours; hour += 3) {
+            float y = top + h * hour / hours;
+            boolean nextDay = hour == 24 && hours == 48;          // midnight carries the new date instead of "00:00"
+            p.setColor(nextDay ? MUTED : Color.rgb(0x26, 0x2a, 0x31));
+            c.drawRect(nextDay ? 0 : gx, y, width, y + Math.max(1, density * 0.7f), p);
+            if (nextDay) {
+                p.setColor(TEXT);
+                p.setTypeface(bold);
+                p.setTextSize(8 * density);
+                c.drawText(new SimpleDateFormat("EEE d", Locale.ENGLISH).format(new Date(d.next * 1000)),
+                        gutter - 4 * density, y + 9 * density, p);
+                p.setTypeface(Typeface.DEFAULT);
+                p.setTextSize(9 * density);
+                continue;
+            }
             p.setColor(MUTED);
-            c.drawText(String.format(Locale.ROOT, "%02d:00", hour), gutter - 4 * density, y + 3.2f * density, p);
+            c.drawText(String.format(Locale.ROOT, "%02d:00", hour > 24 && hour < 48 ? hour - 24 : Math.min(hour, 24)),
+                    gutter - 4 * density, y + 3.2f * density, p);
+        }
+        if (d.nextUnknown) {
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setColor(MUTED);
+            float y = top + (float) ((d.next - d.start) / span) * h;
+            c.drawText("No schedule for this day yet", gx + 10 * density, y + 15 * density, p);
         }
 
         // bottom to top: what happened, the planned outlines, then the text on patches of its block's colour (so a
@@ -144,14 +206,14 @@ final class Chart {
             }
         }
 
-        for (Segments.Seg s : d.planned) {
-            if (s.kind != Segments.OUTAGE && s.kind != Segments.MAYBE) continue;
+        for (Segments.Seg s : d.expected) {
+            if (!off(s.kind)) continue;
             RectF q = planned(d, s, gx, width, top, h, density);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(1.7f * density);
-            p.setColor(ORANGE);
-            p.setPathEffect(new DashPathEffect(s.kind == Segments.OUTAGE ? new float[]{6 * density, 4 * density}
-                    : new float[]{2 * density, 4 * density}, 0));
+            p.setColor(s.kind == Segments.EMERGENCY ? VIOLET : ORANGE);
+            p.setPathEffect(new DashPathEffect(s.kind == Segments.MAYBE ? new float[]{2 * density, 4 * density}
+                    : new float[]{6 * density, 4 * density}, 0));
             c.drawRoundRect(q, 7 * density, 7 * density, p);
             p.setPathEffect(null);
             p.setStyle(Paint.Style.FILL);
@@ -191,11 +253,13 @@ final class Chart {
             c.restore();
         }
 
-        for (Segments.Seg s : d.planned) {
-            if (s.kind != Segments.OUTAGE && s.kind != Segments.MAYBE) continue;
+        for (Segments.Seg s : d.expected) {
+            if (!off(s.kind)) continue;
             RectF q = planned(d, s, gx, width, top, h, density);
             if (q.height() < 28 * density) continue;
-            String tag = (s.kind == Segments.OUTAGE ? "planned " : "possible ") + clock(s.start) + "–"
+            boolean emergency = s.kind == Segments.EMERGENCY;
+            String tag = (emergency ? s.note.toLowerCase(Locale.ROOT) + " "
+                    : (s.kind == Segments.OUTAGE ? "planned " : "possible ")) + clock(s.start) + "–"
                     + clockEnd(s.end, d);
             p.setTypeface(bold);
             p.setTextSize(8 * density);
@@ -204,9 +268,9 @@ final class Chart {
             for (float edge : new float[]{q.bottom - 14 * density, q.top + 2 * density}) {
                 RectF chip = new RectF(q.right - tw - 5 * density, edge, q.right - 5 * density, edge + 12 * density);
                 if (covers(written, chip)) continue;
-                p.setColor(Color.rgb(0x3b, 0x2c, 0x10));
+                p.setColor(emergency ? Color.rgb(0x2f, 0x1f, 0x42) : Color.rgb(0x3b, 0x2c, 0x10));
                 c.drawRoundRect(chip, 5 * density, 5 * density, p);
-                p.setColor(ORANGE);
+                p.setColor(emergency ? VIOLET : ORANGE);
                 c.drawText(tag, chip.left + 5 * density, chip.bottom - 3.2f * density, p);
                 break;
             }
@@ -291,7 +355,7 @@ final class Chart {
             boolean future = d.start > now;
             bar(c, p, d, d.real, left, y, barW, realH, density, false);
             if (m.hasSchedule) {
-                bar(c, p, d, d.planned, left, y + realH + usable * 0.08f, barW, planH, density, true);
+                bar(c, p, d, d.expected, left, y + realH + usable * 0.08f, barW, planH, density, true);
             }
             if (now >= d.start && now < d.end) {
                 float x = left + barW * (now - d.start) / (float) (d.end - d.start);
@@ -325,6 +389,7 @@ final class Chart {
             int color;
             if (planned) {
                 if (s.kind == Segments.OUTAGE) color = ORANGE;
+                else if (s.kind == Segments.EMERGENCY) color = VIOLET;
                 else if (s.kind == Segments.MAYBE) color = Color.argb(110, 0xf5, 0x9e, 0x0b);
                 else continue;
             } else {

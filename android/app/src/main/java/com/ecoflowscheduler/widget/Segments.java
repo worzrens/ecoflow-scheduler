@@ -15,7 +15,7 @@ import java.util.Set;
  * Unknown numbers are NaN (Python's None).
  */
 public final class Segments {
-    public static final int NODATA = 0, GRID = 1, OUTAGE = 2, MAYBE = 3;
+    public static final int NODATA = 0, GRID = 1, OUTAGE = 2, MAYBE = 3, EMERGENCY = 4;
 
     static final double MAX_GAP = 180, COVER_AFTER_SAMPLE = 60, GRID_MIN_AC_WATTS = 5;
     static final double STALE_REPLAY_GAP = 600, STALE_SOC_TOL = 0.3, STALE_CONTRADICTION = 5;
@@ -40,6 +40,7 @@ public final class Segments {
     public static final class Seg {
         public double start, end, outKwh, inKwh;
         public int kind;
+        public String note = "";       // what an EMERGENCY block is called
         public double socStart = Double.NaN, socEnd = Double.NaN;
         public final List<double[]> est = new ArrayList<>();      // spans estimated from neighbouring data
         public final List<double[]> manual = new ArrayList<>();   // spans without data that were marked by hand
@@ -52,6 +53,7 @@ public final class Segments {
 
         Seg copy() {
             Seg s = new Seg(start, end, kind);
+            s.note = note;
             s.outKwh = outKwh;
             s.inKwh = inKwh;
             s.socStart = socStart;
@@ -395,7 +397,8 @@ public final class Segments {
         List<Seg> out = new ArrayList<>();
         for (Seg s : segs) {
             Seg last = out.isEmpty() ? null : out.get(out.size() - 1);
-            if (last != null && last.kind == s.kind && Math.abs(last.end - s.start) <= 1) {
+            if (last != null && last.kind == s.kind && last.note.equals(s.note)
+                    && Math.abs(last.end - s.start) <= 1) {
                 last.end = s.end;
                 last.outKwh += s.outKwh;
                 last.inKwh += s.inKwh;
@@ -452,6 +455,7 @@ public final class Segments {
             if (b <= a) continue;
             double f = s.seconds() > 0 ? (b - a) / s.seconds() : 0;
             Seg c = new Seg(a, b, s.kind);
+            c.note = s.note;
             c.outKwh = s.outKwh * f;
             c.inKwh = s.inKwh * f;
             c.socStart = lerp(s.start, s.end, s.socStart, s.socEnd, a);
@@ -487,6 +491,25 @@ public final class Segments {
             out.add(new Seg(dayTs + h * 3600L + 1800, dayTs + h * 3600L + 3600, second));
         }
         return merge(out);
+    }
+
+    /** An emergency outage at the user's address, `kind` as in schedule.EMERGENCY_TEXT. */
+    public static Seg emergency(double start, double end, String kind) {
+        Seg s = new Seg(start, end, EMERGENCY);
+        s.note = "repair".equals(kind) ? "Emergency repairs" : ("works".equals(kind) ? "Repair works" : "Emergency outage");
+        return s;
+    }
+
+    /** The schedule of [t0, t1] with the emergency outages (sorted by start) over it; the later one wins an overlap. */
+    public static List<Seg> addEmergencies(List<Seg> segs, List<Seg> emergencies, double t0, double t1) {
+        List<Seg> out = new ArrayList<>(segs);
+        for (Seg e : slice(emergencies, t0, t1)) {
+            List<Seg> next = slice(out, t0, e.start);
+            next.add(e);
+            next.addAll(slice(out, e.end, t1));
+            out = next;
+        }
+        return out;
     }
 
     public static double secondsOf(List<Seg> segs, int kind) {

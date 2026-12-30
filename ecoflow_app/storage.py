@@ -33,6 +33,9 @@ class History:
         self._db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         self._db.execute("CREATE TABLE IF NOT EXISTS schedule (region TEXT, day INTEGER, grp TEXT, hours TEXT, "
                          "updated TEXT, PRIMARY KEY (region, day, grp))")
+        # emergency outages at the user's address; "at" = when what we know about it last changed (newest wins in sync)
+        self._db.execute("CREATE TABLE IF NOT EXISTS emergencies (region TEXT, grp TEXT, start INTEGER, end INTEGER, "
+                         "kind TEXT, at REAL, PRIMARY KEY (region, grp, start))")
         # manual marks of stretches without data (see power.resolve_marks); own = made on this install
         self._db.execute("CREATE TABLE IF NOT EXISTS marks (start INTEGER, end INTEGER, kind TEXT, at REAL, by TEXT, "
                          "own INTEGER, PRIMARY KEY (at, by, start))")
@@ -98,6 +101,42 @@ class History:
             rows = self._db.execute("SELECT day, hours FROM schedule WHERE region = ? AND grp = ? AND day > ? AND day < ?",
                                     (region, grp, int(t0) - 86400, int(t1))).fetchall()
         return {d: h for d, h in rows}
+
+    # ---- emergency outages (the site only tells the current one)
+    def emergency_seen(self, region: str, grp: str, found, now: float | None = None) -> bool:
+        """Store what the address lookup just answered: a schedule.Emergency, or None = power is on. Any other outage
+        thought to be still going on ends now. Returns whether something changed."""
+        now = now or time.time()
+        with self._lock:
+            before = self._db.total_changes
+            self._db.execute("UPDATE emergencies SET end = MAX(start, ?), at = ? "
+                             "WHERE region = ? AND grp = ? AND end > ? AND start != ?",
+                             (int(now), now, region, grp, int(now), found.start if found else -1))
+            if found:
+                self._db.execute("INSERT INTO emergencies (region, grp, start, end, kind, at) VALUES (?,?,?,?,?,?) "
+                                 "ON CONFLICT (region, grp, start) DO UPDATE SET end = excluded.end, kind = excluded.kind, "
+                                 "at = excluded.at WHERE end != excluded.end OR kind != excluded.kind",
+                                 (region, grp, found.start, found.end, found.kind, now))
+            changed = self._db.total_changes > before
+            self._db.execute("DELETE FROM emergencies WHERE end < ?", (int(now) - 60 * 86400,))
+            self._db.commit()
+        return changed
+
+    def emergency_rows(self, since: float) -> list[tuple]:
+        """(region, group, start, end, kind, changed at) of outages that ended after `since`."""
+        with self._lock:
+            return self._db.execute("SELECT region, grp, start, end, kind, at FROM emergencies WHERE end >= ? "
+                                    "ORDER BY region, grp, start", (int(since),)).fetchall()
+
+    def emergency_put_rows(self, rows: list[tuple]) -> int:
+        """Rows from another install: new ones and those changed later than ours. Returns how many were taken over."""
+        with self._lock:
+            before = self._db.total_changes
+            self._db.executemany("INSERT INTO emergencies (region, grp, start, end, kind, at) VALUES (?,?,?,?,?,?) "
+                                 "ON CONFLICT (region, grp, start) DO UPDATE SET end = excluded.end, kind = excluded.kind, "
+                                 "at = excluded.at WHERE excluded.at > at", rows)
+            self._db.commit()
+            return self._db.total_changes - before
 
     # ---- manual marks
     def add_marks(self, rows: list[tuple], own: bool) -> int:

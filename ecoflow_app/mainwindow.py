@@ -8,7 +8,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QEvent, QTime, QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QCompleter, QFileDialog, QComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPushButton, QScrollArea, QSlider, QSpinBox, QTabWidget,
                                QVBoxLayout, QWidget)
 
@@ -23,7 +23,7 @@ from .rules import MAX_W, MIN_W, Dynamic, RulesConfig, ScheduleEntry, Temporary,
 from .settings import Settings
 from .settings import get_github_token
 from .power import input_breakdown
-from .schedule import BOOKMARKLET, GROUPS, IMPORT_PORT, REGIONS, USERSCRIPT_PATH
+from .schedule import BOOKMARKLET, GROUPS, IMPORT_PORT, REGIONS, USERSCRIPT_PATH, ScheduleError, find_name
 from .sync import coverage, format_coverage
 from .util import fmt_duration
 from .widgets import ActionButton, InfoIcon, SaveButton, ScheduleRow, Stepper, Switch, watts_stepper
@@ -741,6 +741,10 @@ class MainWindow(QMainWindow):
             cmb.blockSignals(True)
             cmb.setCurrentIndex(max(0, cmb.findData(value)))
             cmb.blockSignals(False)
+        for ed, value in ((self.ed_city, st.outage_city), (self.ed_street, st.outage_street), (self.ed_house, st.outage_house)):
+            if not ed.hasFocus():                            # leave alone what is being typed right now
+                ed.setText(value)
+        self._complete_address()
         # newest wins: the form follows the synced rules, so unsaved edits cannot silently undo them
         self._load_rules_form()
         self.lbl_rules_note.setText(text)
@@ -784,7 +788,6 @@ class MainWindow(QMainWindow):
     # ----------------------------------------------------------------- settings
     def _build_settings(self):
         w = QWidget()
-        self.settings_tab = w
         lay = QVBoxLayout(w)
         c = card()
         cl = QVBoxLayout(c)
@@ -970,7 +973,13 @@ class MainWindow(QMainWindow):
         self._show_sync_mode(mode0)
         self.lbl_sync.setText("Not synced yet" if mode0 else "Sync is off")
         lay.addStretch()
-        self.tabs.addTab(w, "Settings")
+        sc = QScrollArea()                    # a short window scrolls instead of squeezing the texts
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QScrollArea.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sc.setWidget(w)
+        self.settings_tab = sc
+        self.tabs.addTab(sc, "Settings")
 
     def _build_schedule_card(self) -> QFrame:
         """Region and queue (group) for the planned-outage schedule that feeds the 'expected outages' graphs."""
@@ -1004,8 +1013,26 @@ class MainWindow(QMainWindow):
         for x in (self.cmb_region, self.cmb_group, b_upd):
             row.addWidget(x)
         v.addLayout(row)
+        addr = QLabel("Emergency outages are published per address, not per queue. Enter yours to see them too; it is "
+                      "sent to the DTEK site, and to your sync folder or repository if syncing is on.")
+        addr.setObjectName("muted")
+        addr.setWordWrap(True)
+        v.addWidget(addr)
+        row_addr = FlowLayout(hspacing=10, vspacing=8)
+        self.ed_city, self.ed_street, self.ed_house = QLineEdit(st.outage_city), QLineEdit(st.outage_street), QLineEdit(st.outage_house)
+        for ed, hint, width in ((self.ed_city, "City", 200), (self.ed_street, "Street", 260), (self.ed_house, "House", 80)):
+            ed.setPlaceholderText(hint)
+            ed.setFixedWidth(width)
+            ed.editingFinished.connect(self._on_address)
+            row_addr.addWidget(ed)
+        for ed in (self.ed_city, self.ed_street):
+            comp = QCompleter([], ed)
+            comp.setCaseSensitivity(Qt.CaseInsensitive)
+            comp.setFilterMode(Qt.MatchContains)
+            ed.setCompleter(comp)
+        v.addLayout(row_addr)
         how = QLabel("If the site shows a security check and the automatic update fails, send the schedule from your own "
-                     "browser.\nAutomatic: install the Violentmonkey or Tampermonkey extension, press Install auto-send "
+                     "browser (emergency outages need the automatic update).\nAutomatic: install the Violentmonkey or Tampermonkey extension, press Install auto-send "
                      "script once, then just open the DTEK page (pass the check if asked) - the schedule arrives by itself.\n"
                      "Without an extension: the bookmark button copies the code and opens the page; save the code as a "
                      "bookmark's address and click it there.")
@@ -1068,10 +1095,39 @@ class MainWindow(QMainWindow):
         self.ctrl.set_outage_schedule(region, group)
         self._refresh_stats()
 
+    def _on_address(self):
+        """City, street or house was edited: look for emergency outages there once all three are filled in."""
+        new = tuple(ed.text().strip() for ed in (self.ed_city, self.ed_street, self.ed_house))
+        st = self.ctrl.settings
+        if new == (st.outage_city, st.outage_street, st.outage_house):
+            return
+        self.ctrl.set_outage_address(*new)
+        self._complete_address()
+        if not all(new):
+            self.lbl_sched.setText("Emergency outages: enter the city, street and house." if any(new)
+                                   else "Emergency outages are off.")
+        elif self.ctrl.schedule_configured:
+            self.lbl_sched.setText("Updating...")
+        else:
+            self.lbl_sched.setText("Choose a region and a group.")
+
+    def _complete_address(self):
+        """Offer the site's own spelling of cities and, for the chosen city, its streets."""
+        streets = self.ctrl.streets
+        try:
+            city = find_name(self.ed_city.text(), streets, "city") if self.ed_city.text().strip() else ""
+        except ScheduleError:
+            city = ""
+        for ed, names in ((self.ed_city, list(streets)), (self.ed_street, streets.get(city, []))):
+            if ed.completer().model().stringList() != names:
+                ed.completer().model().setStringList(names)
+
     def _on_schedule_status(self, text: str):
         self.lbl_sched.setText(text)
+        self._complete_address()
         r = self.ctrl.schedule_result
-        self.b_upd.finish(not (r and r.error), r.error if r else "")
+        error = (r.error or r.emergency_error) if r else ""
+        self.b_upd.finish(not error, error)
         self._refresh_stats()
 
     def _show_sync_mode(self, mode: str):

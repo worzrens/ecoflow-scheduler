@@ -48,6 +48,7 @@ main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 4px 12px 16px; }
 .mark.box { border-radius: 2px; width: 10px; height: 10px; }
 .mark.hollow { border: 1px dashed var(--muted); }
 .mark.orange-line { border: 1.5px dashed var(--orange); }
+.mark.violet-line { border: 1.5px dashed #c084fc; }
 .mark.dotted { border: 1.5px dotted var(--orange); }
 .mark.none { background: #2c3038; }
 

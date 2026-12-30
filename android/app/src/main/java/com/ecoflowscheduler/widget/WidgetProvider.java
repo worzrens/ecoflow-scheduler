@@ -193,7 +193,7 @@ public class WidgetProvider extends AppWidgetProvider {
         Chart.Day day = Chart.selected(Chart.model(Repo.load(store), days, now), days,
                 store.dayBack(id, Chart.midnight(now, 0)));
         RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget);
-        v.setScrollPosition(R.id.list, DayView.positionFor(day, now));
+        v.setScrollPosition(R.id.list, DayView.positionFor(day, DayView.slices(days), now));
         AppWidgetManager.getInstance(ctx).partiallyUpdateAppWidget(id, v);
     }
 
@@ -233,7 +233,7 @@ public class WidgetProvider extends AppWidgetProvider {
         figure(v, R.id.cap_out, R.id.val_out, narrow ? "OUT" : "OUTPUT", head.output, head.outputColor, narrow);
         figure(v, R.id.cap_lim, R.id.val_lim, narrow ? "MAX" : "LIMIT", head.limit, head.limitColor, narrow);
 
-        // 1d = today, 3d = one of the last three days (arrows), 7d = one row per day
+        // 1d = today (the list goes on with tomorrow), 3d = one of the last three days (arrows), 7d = one row per day
         Chart.Model m = Chart.model(data, days, now);
         boolean vertical = days != 7, browse = days == 3;
         int back = browse ? Math.max(0, Math.min(2, store.dayBack(id, today))) : 0;
@@ -252,7 +252,11 @@ public class WidgetProvider extends AppWidgetProvider {
         }
         v.setTextViewText(R.id.off, "No power " + (estimated >= 60 ? "~" : "") + Chart.duration(off));
         v.setViewVisibility(R.id.off, off >= 60 ? View.VISIBLE : View.GONE);     // nothing to say without an outage
-        v.setTextViewText(R.id.planned, hasSchedule ? "Planned " + Chart.duration(planned) : "No schedule");
+        Segments.Seg emergency = Chart.emergencyAt(data, now);
+        v.setTextViewText(R.id.planned, emergency != null
+                ? (narrow ? "Emergency " : emergency.note + " ") + "till " + Chart.clockOrDate(emergency.end, today)
+                : (hasSchedule ? "Planned " + Chart.duration(planned) : "No schedule"));
+        v.setTextColor(R.id.planned, emergency != null ? Chart.VIOLET : 0xFFFFA629);
         v.setTextViewText(R.id.date, day != null
                 ? new SimpleDateFormat("EEE d MMM", Locale.ENGLISH).format(new Date(day.start * 1000)) : "7 days");
 

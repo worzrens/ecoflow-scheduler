@@ -2,7 +2,8 @@
 
 Each install publishes up to three files in its own folder:
   settings.json  {"v": 1, "sections": {name: {"at": epoch, "by": device, "value": ...}}}
-  schedule.json  {"v": 1, "regions": {region: {day: {"u": published, "g": {group: 24 state letters}}}}}
+  schedule.json  {"v": 1, "regions": {region: {day: {"u": published, "g": {group: 24 state letters}}}},
+                  "emergencies": {region: {group: [[start, end, kind, changed at]]}}}
   marks.json     {"v": 1, "marks": [{"start", "end", "kind": grid|outage|clear, "at", "by"}]}  (made on that install)
 Settings are "newest change wins" per section. A section that was never changed has at = 0 and never overrides anyone.
 No credentials are ever part of these files.
@@ -14,20 +15,23 @@ import time
 
 from .power import MARK_KINDS
 from .rules import RulesConfig
-from .schedule import GROUPS, REGIONS
+from .schedule import EMERGENCY_TEXT, GROUPS, REGIONS
 
 SETTINGS_FILE = "settings.json"
 SCHEDULE_FILE = "schedule.json"
 MARKS_FILE = "marks.json"
-SECTIONS = ("rules", "temporary", "automation", "outage")
+SECTIONS = ("rules", "temporary", "automation", "outage", "address")
 SCHEDULE_DAYS = 15            # how far back the shared schedule file reaches
+ADDRESS_KEYS = ("city", "street", "house")
 STATE_KEY = "shared:state"
 CLOCK_SLACK = 300             # a change stamped further in the future than this is treated as "now"
 
 
-def current_values(rules: RulesConfig, region: str, group: str) -> dict:
+def current_values(rules: RulesConfig, region: str, group: str, address: tuple[str, str, str] = ("", "", "")) -> dict:
+    """What this install would share. A half-entered address is left out, so it never replaces a complete one."""
     d = rules.to_dict()
-    return {"rules": {k: d[k] for k in ("default_watts", "schedule", "dynamic")},
+    whole = {"address": dict(zip(ADDRESS_KEYS, address))} if all(address) or not any(address) else {}
+    return {**whole, "rules": {k: d[k] for k in ("default_watts", "schedule", "dynamic")},
             "temporary": d["temporary"], "automation": d["automation_enabled"],
             "outage": {"region": region, "group": group}}
 
@@ -58,6 +62,8 @@ def note_changes(history, values: dict, by: str, now: float | None = None, first
     state = load_state(history)
     changed = False
     for name in SECTIONS:
+        if name not in values:
+            continue
         value = values[name]
         old = state.get(name)
         if old is None:
@@ -77,6 +83,9 @@ def valid_value(name: str, value) -> bool:
             return isinstance(value, bool)
         if name == "outage":
             return value["region"] in ("", *REGIONS) and value["group"] in ("", *GROUPS)
+        if name == "address":
+            parts = [value[k] for k in ADDRESS_KEYS]
+            return all(isinstance(p, str) and len(p) <= 200 for p in parts) and (all(parts) or not any(parts))
         if name == "temporary":
             return value is None or (isinstance(value["watts"], int) and float(value["until"]) > 0)
         if name == "rules":
@@ -136,16 +145,20 @@ def _published(u: str) -> tuple:
 
 def schedule_doc(history, now: float | None = None) -> bytes:
     regions: dict = {}
-    for region, day, grp, hours, updated in history.schedule_rows((now or time.time()) - SCHEDULE_DAYS * 86400):
+    since = (now or time.time()) - SCHEDULE_DAYS * 86400
+    for region, day, grp, hours, updated in history.schedule_rows(since):
         entry = regions.setdefault(region, {}).setdefault(str(day), {"u": updated, "g": {}})
         entry["g"][grp] = hours
         if _published(updated) > _published(entry["u"]):
             entry["u"] = updated
-    return json.dumps({"v": 1, "regions": regions}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    doc: dict = {"v": 1, "regions": regions}
+    for region, grp, start, end, kind, at in history.emergency_rows(since):
+        doc.setdefault("emergencies", {}).setdefault(region, {}).setdefault(grp, []).append([start, end, kind, at])
+    return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def apply_schedule(history, data: bytes) -> int:
-    """Take over another install's schedule days that we lack or that were published more recently."""
+    """Take over another install's schedule days (and emergency outages) that we lack or that are more recent."""
     doc = json.loads(data)
     have = {(r, d, g): u for r, d, g, _h, u in history.schedule_rows(0)}
     new: list[tuple] = []
@@ -161,7 +174,21 @@ def apply_schedule(history, data: bytes) -> int:
                 if old is None or _published(u) > _published(old):
                     new.append((region, int(day), grp, hours, u))
     history.schedule_put_rows(new)
-    return len(new)
+    return len(new) + history.emergency_put_rows(_emergency_rows(doc))
+
+
+def _emergency_rows(doc: dict) -> list[tuple]:
+    now, rows = time.time(), []
+    for region, groups in (doc.get("emergencies") or {}).items():
+        for grp, entries in groups.items():
+            for e in entries:
+                try:
+                    start, end, kind, at = int(e[0]), int(e[1]), e[2], float(e[3])
+                except (IndexError, KeyError, TypeError, ValueError):
+                    continue
+                if region in REGIONS and grp in GROUPS and kind in EMERGENCY_TEXT and 0 < start <= end and at > 0:
+                    rows.append((region, grp, start, end, kind, min(at, now + CLOCK_SLACK)))
+    return rows
 
 
 # ---------------------------------------------------------------- manual marks of stretches without data

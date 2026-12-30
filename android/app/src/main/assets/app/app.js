@@ -173,15 +173,16 @@ function powerArea(chart, secs, caption, value, sub, title, ranges) {
 
 /* ------------------------------------------------------------------ statistics */
 const seg = a => ({start: a[0], end: a[1], kind: a[2], socStart: a[3], socEnd: a[4], out: a[5], est: a[6], manual: a[7]});
-const planSeg = a => ({start: a[0], end: a[1], kind: a[2]});
+const planSeg = a => ({start: a[0], end: a[1], kind: a[2], note: a[3] || ''});
+
+const secondsOf = (segs, kind) => segs.reduce((sum, a) => sum + (a[2] === kind ? a[1] - a[0] : 0), 0);
 
 /* A day of the schedule graph; days without a published schedule say why. */
 function planDay(d, today) {
-  let segs = d.plan.map(planSeg);
-  if (!segs.length) {
-    const later = d.start > today;
-    segs = [{start: d.start, end: d.end, kind: KIND.NODATA, note: later ? 'Not published' : 'Not saved',
-      detail: later ? 'Not published yet; it is picked up automatically.' : 'No schedule was saved for this day.'}];
+  const segs = d.expected.map(planSeg), later = d.start > today;
+  for (const s of segs) if (s.kind === KIND.NODATA) {
+    s.note = later ? 'Not published' : 'Not saved';
+    s.detail = later ? 'Not published yet; it is picked up automatically.' : 'No schedule was saved for this day.';
   }
   return {start: d.start, end: d.end, segs};
 }
@@ -195,38 +196,42 @@ function renderStats() {
   const days = model.days, past = days.slice(0, -1), todayStart = past[past.length - 1].start, now = nowSec();
 
   const overlay = $('compare').checked;
-  const real = past.slice(-chosen.real).map(d => ({start: d.start, end: d.end, segs: d.real.map(seg), plan: d.plan.map(planSeg)}));
-  let off = 0, estimated = 0, manual = 0, count = 0, planned = 0;
+  const real = past.slice(-chosen.real).map(d => ({start: d.start, end: d.end, segs: d.real.map(seg), plan: d.expected.map(planSeg)}));
+  const planned = past.slice(-chosen.real).reduce((sum, d) => sum + secondsOf(d.plan, KIND.OUTAGE), 0);
+  let off = 0, estimated = 0, manual = 0, count = 0;
   for (const d of real) {
     let inside = false;
     for (const s of d.segs) {
       if (s.kind === KIND.OUTAGE) { off += s.end - s.start; estimated += s.est; manual += s.manual; if (!inside) count++; inside = true; } else inside = false;
     }
-    for (const s of d.plan) if (s.kind === KIND.OUTAGE) planned += s.end - s.start;
   }
   $('real-value').textContent = off > 0 ? (estimated > 0 ? '~' : '') + fmtHm(off) : 'None';
   $('real-sub').textContent = [count ? count + (count === 1 ? ' outage' : ' outages') : 'no outages recorded',
     estimated > 0 ? fmtHm(estimated) + ' estimated' : '', manual > 0 ? fmtHm(manual) + ' marked by hand' : '', overlay ? 'schedule said ' + fmtHm(planned) : ''].filter(Boolean).join(' · ');
   $('real-legend').innerHTML = '<span><i class="mark box green"></i>Electricity</span><span><i class="mark box hollow"></i>No electricity</span><span><i class="mark box none"></i>No data</span>' +
-    (overlay ? '<span><i class="mark box orange-line"></i>Planned outage</span>' : '');
+    (overlay ? '<span><i class="mark box orange-line"></i>Planned outage</span><span><i class="mark box violet-line"></i>Emergency</span>' : '');
   charts.real.gaps = model.gaps || [];
   charts.real.set(real, now, overlay);
 
   const todayIdx = days.length - 2;
   const shown = chosen.plan === 'today' ? [days[todayIdx]] : chosen.plan === 'tomorrow' ? days.slice(todayIdx) : past.slice(-chosen.plan);
   const plan = shown.map(d => planDay(d, todayStart));
-  let p = 0, maybe = 0, outs = 0;
+  let p = 0, maybe = 0, outs = 0, emergency = 0;
   const missing = new Set();
+  for (const d of shown) {                          // the schedule itself, also where an emergency covers it
+    p += secondsOf(d.plan, KIND.OUTAGE);
+    maybe += secondsOf(d.plan, KIND.MAYBE);
+    outs += d.plan.filter(a => a[2] === KIND.OUTAGE).length;
+  }
   for (const d of plan) for (const s of d.segs) {
-    if (s.kind === KIND.OUTAGE) { p += s.end - s.start; outs++; }
-    if (s.kind === KIND.MAYBE) maybe += s.end - s.start;
-    if (s.note) missing.add(s.note.toLowerCase());
+    if (s.kind === KIND.EMERGENCY) emergency += s.end - s.start;
+    if (s.kind === KIND.NODATA) missing.add(s.note.toLowerCase());
   }
   const saved = shown.some(d => d.plan.length);
   $('plan-value').textContent = !saved ? '--' : (p > 0 ? fmtHm(p) : 'None');
-  $('plan-sub').textContent = !saved ? (model.group ? [...missing].join(', ') : 'no outage group synced yet')
+  $('plan-sub').textContent = !saved ? (model.group ? [...missing, emergency > 0 ? fmtHm(emergency) + ' emergency' : ''].filter(Boolean).join(', ') : 'no outage group synced yet')
     : [outs ? outs + (outs === 1 ? ' planned outage' : ' planned outages') : 'no outages planned',
-       maybe > 0 ? '+' + fmtHm(maybe) + ' possible' : '', ...missing, model.group ? 'group ' + model.group : ''].filter(Boolean).join(' · ');
+       maybe > 0 ? '+' + fmtHm(maybe) + ' possible' : '', emergency > 0 ? fmtHm(emergency) + ' emergency' : '', ...missing, model.group ? 'group ' + model.group : ''].filter(Boolean).join(' · ');
   charts.plan.set(plan, now, false);
 
   const bars = chosen.power > 86400;

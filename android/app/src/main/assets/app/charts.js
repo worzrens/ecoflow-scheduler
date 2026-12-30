@@ -3,9 +3,10 @@
 
 const C = {
   bg: '#0e1013', card: '#171a1f', card2: '#20242b', grid: '#2a2e36', text: '#f3f4f6', muted: '#8b93a1',
-  green: '#2ee68a', orange: '#ffa629', red: '#f87171', bar: '#2c3038', nodata: '#2c3038'
+  green: '#2ee68a', orange: '#ffa629', red: '#f87171', bar: '#2c3038', nodata: '#2c3038',
+  violet: '#c084fc'
 };
-const KIND = {NODATA: 0, GRID: 1, OUTAGE: 2, MAYBE: 3};
+const KIND = {NODATA: 0, GRID: 1, OUTAGE: 2, MAYBE: 3, EMERGENCY: 4};
 const FONT = 'system-ui, sans-serif';
 
 const pad2 = n => String(n).padStart(2, '0');
@@ -307,8 +308,9 @@ class PillBars {
 
 /* ------------------------------------------------------------------ outage timelines */
 const REAL_TEXT = {1: ['Electricity', C.green], 2: ['No electricity', C.red], 0: ['No data', C.muted]};
-const SHORT = {'Planned outage': 'Planned', 'Possible outage': 'Possible', 'No electricity': 'No power', 'Not published': 'Not out'};
-const PLAN_TEXT = {1: ['Power on', C.green], 2: ['Planned outage', C.orange], 3: ['Possible outage', C.orange], 0: ['No schedule', C.muted]};
+const SHORT = {'Planned outage': 'Planned', 'Possible outage': 'Possible', 'No electricity': 'No power', 'Not published': 'Not out',
+  'Emergency outage': 'Emergency', 'Emergency repairs': 'Emergency', 'Repair works': 'Repairs'};
+const PLAN_TEXT = {1: ['Power on', C.green], 2: ['Planned outage', C.orange], 3: ['Possible outage', C.orange], 4: ['Emergency outage', C.violet], 0: ['No schedule', C.muted]};
 
 /* days: [{start, end, segs: [{start, end, kind, socStart, socEnd, out, est, note, detail}], plan: [...] or null}] */
 class Timeline {
@@ -379,10 +381,10 @@ class Timeline {
   }
 
   outline(g, q, kind, radius, solid) {
-    if (kind !== KIND.OUTAGE && kind !== KIND.MAYBE) return;
-    g.strokeStyle = kind === KIND.OUTAGE ? C.orange : C.orange + '96';
+    if (kind < KIND.OUTAGE) return;
+    g.strokeStyle = kind === KIND.EMERGENCY ? C.violet : kind === KIND.OUTAGE ? C.orange : C.orange + '96';
     g.lineWidth = solid ? 2.2 : 1.6;
-    g.setLineDash(solid ? [] : (kind === KIND.OUTAGE ? [4, 3] : [1.5, 3]));
+    g.setLineDash(solid ? [] : (kind === KIND.MAYBE ? [1.5, 3] : [4, 3]));
     rounded(g, q.x, q.y, q.w, q.h, radius);
     g.stroke();
     g.setLineDash([]);
@@ -505,9 +507,9 @@ class Timeline {
   lines() {
     const {i, seg, plan} = this.hover, d = this.days[i];
     if (!seg) {
-      const out = [[PLAN_TEXT[plan.kind][0], C.orange], [this.range(d, plan), C.text], [fmtHm(plan.end - plan.start), C.muted]];
+      const out = [[plan.note || PLAN_TEXT[plan.kind][0], PLAN_TEXT[plan.kind][1]], [this.range(d, plan), C.text], [fmtHm(plan.end - plan.start), C.muted]];
       if (plan.start > this.now) out.push(['Starts in ' + fmtHm(plan.start - this.now), C.muted]);
-      else if (plan.end > this.now) out.push(['Ends in ' + fmtHm(plan.end - this.now) + ' (if on schedule)', C.muted]);
+      else if (plan.end > this.now) out.push(['Ends in ' + fmtHm(plan.end - this.now) + (plan.kind === KIND.EMERGENCY ? ' (estimate)' : ' (if on schedule)'), C.muted]);
       return out;
     }
     const names = this.mode === 'real' ? REAL_TEXT : PLAN_TEXT;
@@ -523,7 +525,8 @@ class Timeline {
         if (battery(seg)) out.push([battery(seg), C.muted]);
       }
     } else if (seg.detail) out.push([seg.detail, C.muted]);
-    if (plan && plan.kind >= KIND.OUTAGE) out.push(['Schedule: ' + PLAN_TEXT[plan.kind][0].toLowerCase() + ' ' + this.range(d, plan), C.orange]);
+    if (plan && plan.kind === KIND.EMERGENCY) out.push(['Reported: ' + (plan.note || 'emergency outage').toLowerCase() + ' ' + this.range(d, plan), C.violet]);
+    else if (plan && plan.kind >= KIND.OUTAGE) out.push(['Schedule: ' + PLAN_TEXT[plan.kind][0].toLowerCase() + ' ' + this.range(d, plan), C.orange]);
     else if (this.overlay && this.mode === 'real' && seg.kind === KIND.OUTAGE) out.push(['Schedule: no outage planned', C.muted]);
     return out;
   }

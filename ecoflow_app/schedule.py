@@ -5,6 +5,12 @@ Source (verified): the public page https://www.dtek-oem.com.ua/ua/shutdowns embe
   fact.data["<unix midnight Kyiv>"]["GPV4.1"]["1".."24"] = state of that hour (key h = hour h-1 .. h):
      yes (power on) | no (off) | first / second (off the first / second 30 min) | maybe / mfirst / msecond (possible)
 The site only serves today (and tomorrow once published) - never yesterday - so the app saves every day it sees.
+
+Emergency outages are not in that schedule: the page looks them up per address (verified): POST /ua/ajax with
+method=getHomeNum, city and street answers with every house of the street and what is off there right now:
+  data["12"] = {sub_type: reason, start_date / end_date: "20:30 29.12.2026", type: "1" planned works | "2" other,
+                sub_type_reason: ["GPV3.1"] (the queues of the house)}; all empty = no outage at the house
+Only the current outage is served, so the app saves each one and closes it when it disappears.
 The other DTEK regional sites answer plain requests with a bot-protection page, so only Odesa is supported for now.
 """
 from __future__ import annotations
@@ -12,7 +18,9 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from urllib.parse import urljoin
 
 import requests
 
@@ -43,6 +51,8 @@ class Blocked(ScheduleError):
 class ScheduleData:
     update: str = ""                                             # "21.11.2026 12:51" as published
     days: dict[int, dict[str, str]] = field(default_factory=dict)   # day (unix midnight) -> {"4.1": 24 state letters}
+    streets: dict[str, list[str]] = field(default_factory=dict)     # city -> streets, as the address lookup wants them
+    token: str = ""                                              # lets the same session use the address lookup
 
 
 def _grab(html: str, name: str):
@@ -99,7 +109,110 @@ def fetch(region: str, session=None) -> ScheduleData:
     html = r.content.decode("utf-8", "replace")
     if "DisconSchedule.fact" not in html and ("Incapsula" in html or "_Incap" in html):
         raise Blocked("The site asks for a human check (bot protection) - open the page in your browser (buttons below).")
-    return parse_page(html)
+    data = parse_page(html)
+    try:
+        streets = _grab(html, "streets")
+        data.streets = {c: list(s) for c, s in streets.items()} if isinstance(streets, dict) else {}
+    except (OSError, ValueError, TypeError):         # only the address lookup needs them
+        pass
+    m = re.search(r'name="csrf-token" content="([^"]+)"', html)
+    data.token = m[1] if m else ""
+    return data
+
+
+# ---------------------------------------------------------------- emergency outages at one address
+EMERGENCY_TEXT = {"emergency": "Emergency outage", "repair": "Emergency repairs", "works": "Repair works"}
+
+
+@dataclass(frozen=True)
+class Emergency:
+    start: int
+    end: int                     # the company's estimate while it lasts
+    kind: str                    # a key of EMERGENCY_TEXT
+
+
+@dataclass
+class HouseState:
+    outage: Emergency | None = None
+    groups: list[str] = field(default_factory=list)              # queues the house belongs to
+
+
+# typed with a Latin keyboard layout: letters that look the same
+_LOOKALIKE = str.maketrans("abcehikmoptxy", "авсенікмортху")
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"\s+", " ", name.strip().casefold().replace("\u2019", "'")).translate(_LOOKALIKE)
+
+
+def find_name(typed: str, names, what: str) -> str:
+    """The site's spelling of a typed city or street; "Академічна" finds "вул. Академічна"."""
+    want, plain = _plain(typed), {n: _plain(n) for n in names}
+    hits: list[str] = []
+    for test in (lambda p: p == want, lambda p: p.partition(" ")[2] == want, lambda p: want in p):
+        hits = [n for n, p in plain.items() if test(p)]
+        if hits:
+            break
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise ScheduleError(f"DTEK does not know the {what} \"{typed}\"")
+    raise ScheduleError(f"Several matches for the {what} \"{typed}\": " + ", ".join(hits[:5]))
+
+
+def _site_time(text: str, utc_offset: int) -> int:
+    """"20:30 29.12.2026" in Kyiv time -> unix time."""
+    return int(datetime.strptime(text.strip(), "%H:%M %d.%m.%Y").replace(tzinfo=timezone.utc).timestamp()) - utc_offset
+
+
+def parse_house(answer, house: str, utc_offset: int) -> HouseState:
+    houses = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(houses, dict) or not houses:
+        raise ScheduleError("DTEK has no houses for this street")
+    want = _plain(house).replace(" ", "")
+    info = next((v for n, v in houses.items() if _plain(n).replace(" ", "") == want), None)
+    if not isinstance(info, dict):
+        raise ScheduleError(f"DTEK does not know house \"{house}\" on this street")
+    out = HouseState(groups=[g.removeprefix("GPV") for g in info.get("sub_type_reason") or []])
+    reason, begin, end = (str(info.get(k) or "") for k in ("sub_type", "start_date", "end_date"))
+    if not (begin and end):
+        return out
+    low = reason.casefold()
+    if str(info.get("type")) == "1":
+        kind = "works"
+    elif "екстрен" in low:                           # checked first: its text also mentions the hourly schedule
+        kind = "emergency"
+    elif "стабілізац" in low or "згідно графік" in low:
+        return out                                   # the normal rolling outage, already in the schedule
+    else:
+        kind = "repair" if "ремонт" in low else "emergency"
+    try:
+        a, b = _site_time(begin, utc_offset), _site_time(end, utc_offset)
+    except ValueError:
+        raise ScheduleError(f"Unexpected outage time from DTEK: {begin} - {end}") from None
+    if b > a:
+        out.outage = Emergency(a, b, kind)
+    return out
+
+
+def fetch_house(region: str, data: ScheduleData, address: tuple[str, str, str], session) -> HouseState:
+    """What is off at (city, street, house) now. `session` must be the one `data` was fetched with."""
+    city = find_name(address[0], data.streets, "city")
+    street = find_name(address[1], data.streets[city], "street")
+    page = REGIONS[region][1]
+    form = {"method": "getHomeNum", "data[0][name]": "city", "data[0][value]": city,
+            "data[1][name]": "street", "data[1][value]": street,
+            "data[2][name]": "updateFact", "data[2][value]": data.update}
+    r = session.post(urljoin(page, "/ua/ajax"), data=form, timeout=30,
+                     headers={**HEADERS, "X-CSRF-Token": data.token, "X-Requested-With": "XMLHttpRequest", "Referer": page})
+    if r.status_code != 200:
+        raise ScheduleError(f"The address lookup answered HTTP {r.status_code}")
+    try:
+        answer = json.loads(r.content.decode("utf-8", "replace"))
+    except ValueError:
+        raise ScheduleError("The address lookup did not answer with data (bot protection, or the site changed)") from None
+    utc_offset = -max(data.days) % 86400             # the published days start at Kyiv midnight
+    return parse_house(answer, address[2], utc_offset)
 
 
 BOOKMARKLET = (
@@ -202,6 +315,22 @@ def build_segments(days: dict[int, str], t0: float, t1: float) -> list[Segment]:
     return merge_same_kind(out)
 
 
+def add_emergencies(segs: list[Segment], found: list[Emergency]) -> list[Segment]:
+    """Put the emergency outages over the expected timeline; the later one wins where two overlap."""
+    if not segs:
+        return segs
+    t0, t1 = segs[0].start, segs[-1].end
+    for e in sorted(found, key=lambda e: e.start):
+        a, b = max(e.start, t0), min(e.end, t1)
+        if b <= a:
+            continue
+        rest = [replace(s, start=x, end=y) for s in segs for x, y in ((s.start, min(s.end, a)), (max(s.start, b), s.end))
+                if y > x]
+        segs = sorted(rest + [Segment(a, b, "emergency", note=EMERGENCY_TEXT.get(e.kind, "Emergency outage"))],
+                      key=lambda s: s.start)
+    return segs
+
+
 def seconds_of(segs: list[Segment], kind: str) -> float:
     return sum(s.seconds for s in segs if s.kind == kind)
 
@@ -219,6 +348,8 @@ class ScheduleResult:
     has_tomorrow: bool = False
     error: str = ""
     source: str = "site"
+    emergency: str = ""          # what the address lookup said, "" = no address set or not looked up
+    emergency_error: str = ""
 
     def text(self) -> str:
         when = time.strftime("%H:%M", time.localtime(self.at))
@@ -227,4 +358,5 @@ class ScheduleResult:
         have = ("today and tomorrow" if self.has_tomorrow else "today") if self.has_today else \
             ("tomorrow only" if self.has_tomorrow else "no days")
         tail = "" if self.has_tomorrow else " (tomorrow is not published yet)"
-        return f"Schedule {'imported from browser' if self.source == 'browser' else 'fetched'} {when} \u00b7 published {self.update} \u00b7 page has {have}{tail}"
+        return f"Schedule {'imported from browser' if self.source == 'browser' else 'fetched'} {when} \u00b7 published {self.update} \u00b7 page has {have}{tail}" + \
+            (f"\nEmergency outages: {self.emergency_error or self.emergency}" if self.emergency_error or self.emergency else "")

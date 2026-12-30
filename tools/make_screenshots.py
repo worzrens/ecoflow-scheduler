@@ -164,7 +164,7 @@ def desktop() -> list:
 
 
 # ------------------------------------------------------------------ Android
-KIND = {"nodata": 0, "grid": 1, "outage": 2, "maybe": 3}
+KIND = {"nodata": 0, "grid": 1, "outage": 2, "maybe": 3, "emergency": 4}
 
 
 def android_model() -> dict:
@@ -181,6 +181,8 @@ def android_model() -> dict:
         mine = [(a, b) for a, b in zip(rows, rows[1:]) if d0 <= a[0] < d1 and 0 < b[0] - a[0] <= 300]
         days.append({"start": d0, "end": d1, "hasData": bool(mine),
                      "plan": [[s.start, s.end, KIND[s.kind]] for s in day_segments(int(d0), hours_string(PLAN[k]))],
+                     "expected": [[s.start, s.end, KIND[s.kind], s.note]
+                                  for s in day_segments(int(d0), hours_string(PLAN[k]))],
                      "inKwh": sum(a[2] * (b[0] - a[0]) for a, b in mine) / 3.6e6,
                      "outKwh": sum(a[3] * (b[0] - a[0]) for a, b in mine) / 3.6e6,
                      "real": [[s.start, s.end, KIND[s.kind], s.soc_start, s.soc_end, s.out_kwh, s.est_seconds,

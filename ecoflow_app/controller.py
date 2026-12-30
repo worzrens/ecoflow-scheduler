@@ -8,6 +8,7 @@ from datetime import datetime
 from collections import deque
 from dataclasses import replace
 
+import requests
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import importer, schedule, shared, sync
@@ -73,6 +74,8 @@ class Controller(QObject):
         # planned outages from the distribution company's public page, saved daily for expected-vs-real graphs
         self.schedule_result: schedule.ScheduleResult | None = None
         self._schedule_busy = False
+        self._schedule_again = False            # region, group or address changed while a fetch was running
+        self.streets: dict[str, list[str]] = {}  # city -> streets, for completing the address
         self.schedule_done.connect(self._on_schedule_done)
         self._schedule_timer = QTimer(self)
         self._schedule_timer.timeout.connect(lambda: self.fetch_schedule(manual=False))
@@ -99,10 +102,13 @@ class Controller(QObject):
                 return 0
         rules_at = mtime(RULES_PATH)
         outage_at = mtime(SETTINGS_PATH) if self.settings.outage_region else 0
-        return {"rules": rules_at, "temporary": rules_at, "automation": rules_at, "outage": outage_at}
+        return {"rules": rules_at, "temporary": rules_at, "automation": rules_at, "outage": outage_at,
+                "address": mtime(SETTINGS_PATH) if self.settings.outage_address else 0}
 
     def _note_shared(self, first_seen: dict | None = None) -> dict:
-        values = shared.current_values(self.engine.rules, self.settings.outage_region, self.settings.outage_group)
+        st = self.settings
+        values = shared.current_values(self.engine.rules, st.outage_region, st.outage_group,
+                                       (st.outage_city, st.outage_street, st.outage_house))
         return shared.note_changes(self.history, values, socket.gethostname(), first_seen=first_seen)
 
     def _on_local_change(self):
@@ -122,7 +128,7 @@ class Controller(QObject):
         newer = shared.newer_sections(state, docs)
         if not newer:
             return
-        changed = [n for n, e in newer.items() if e["value"] != state[n]["value"]]
+        changed = [n for n, e in newer.items() if e["value"] != state.get(n, {}).get("value")]
         state.update(newer)
         shared.save_state(self.history, state)
         if not changed:
@@ -130,14 +136,18 @@ class Controller(QObject):
         if "outage" in changed:
             v = newer["outage"]["value"]
             self.settings = replace(self.settings, outage_region=v["region"], outage_group=v["group"])
+        if "address" in changed:
+            v = newer["address"]["value"]
+            self.settings = replace(self.settings, outage_city=v["city"], outage_street=v["street"], outage_house=v["house"])
+        if "outage" in changed or "address" in changed:
             save_settings(self.settings)
             self.fetch_schedule()
-        rule_parts = {n: newer[n] for n in changed if n != "outage"}
+        rule_parts = {n: newer[n] for n in changed if n not in ("outage", "address")}
         if rule_parts:
             self.engine.set_rules(shared.apply_to_rules(self.engine.rules, rule_parts), local=False)
         latest = max((newer[n] for n in changed), key=lambda e: e["at"])
         names = {"rules": "charging rules", "temporary": "temporary rule", "automation": "automation switch",
-                 "outage": "outage region/group"}
+                 "outage": "outage region/group", "address": "outage address"}
         when = time.strftime("%d.%m %H:%M", time.localtime(latest["at"]))
         self.settings_synced.emit(f"Updated from {latest['by']} ({when}): " + ", ".join(names[n] for n in changed))
 
@@ -184,24 +194,48 @@ class Controller(QObject):
         return st.outage_region in schedule.REGIONS and st.outage_group in schedule.GROUPS
 
     def fetch_schedule(self, manual: bool = True):
-        if not self.schedule_configured or self._schedule_busy:
+        if not self.schedule_configured:
+            return
+        if self._schedule_busy:
+            self._schedule_again = self._schedule_again or manual
             return
         if not manual and time.time() < self._blocked_until:
             return
         self._schedule_busy = True
-        threading.Thread(target=self._schedule_worker, args=(self.settings.outage_region,), daemon=True,
+        threading.Thread(target=self._schedule_worker, args=(self.settings,), daemon=True,
                          name="ecoflow-schedule").start()
 
-    def _schedule_worker(self, region: str):
+    def _schedule_worker(self, st: Settings):
         res = schedule.ScheduleResult(at=time.time())
         try:
-            self._store_schedule(region, schedule.fetch(region), res)
+            with requests.Session() as session:
+                data = schedule.fetch(st.outage_region, session)
+                self._store_schedule(st.outage_region, data, res)
+                self.streets = data.streets or self.streets
+                if st.outage_address:
+                    self._check_house(st, data, session, res)
         except schedule.Blocked as e:
             res.error = str(e)
             self._blocked_until = time.time() + 3600
         except (OSError, ValueError) as e:      # requests' errors are OSErrors too
             res.error = str(e)
         self.schedule_done.emit(res)
+
+    def _check_house(self, st: Settings, data, session, res):
+        """Emergency outages at the user's address; a problem here must not look like a failed schedule."""
+        try:
+            house = schedule.fetch_house(st.outage_region, data, st.outage_address, session)
+        except (OSError, ValueError) as e:
+            res.emergency_error = f"check failed - {e}"
+            return
+        self.history.emergency_seen(st.outage_region, st.outage_group, house.outage)
+        o = house.outage
+        res.emergency = "none at your address" if o is None else (
+            f"{schedule.EMERGENCY_TEXT[o.kind].lower()} at your address since "
+            f"{time.strftime('%d.%m %H:%M', time.localtime(o.start))}, expected until "
+            f"{time.strftime('%d.%m %H:%M', time.localtime(o.end))}")
+        if house.groups and st.outage_group not in house.groups:
+            res.emergency += f" (note: DTEK lists this house in group {', '.join(house.groups)}, not {st.outage_group})"
 
     def _store_schedule(self, region: str, data, res):
         self.history.schedule_put(region, data.days, data.update)
@@ -230,6 +264,17 @@ class Controller(QObject):
         self._schedule_digest = digest
         self.schedule_result = res
         self.schedule_status.emit(res.text())
+        if self._schedule_again:
+            self._schedule_again = False
+            self.fetch_schedule()
+
+    def set_outage_address(self, city: str, street: str, house: str):
+        """Where to look for emergency outages. All empty = off."""
+        self.settings = replace(self.settings, outage_city=city, outage_street=street, outage_house=house)
+        save_settings(self.settings)
+        self._on_local_change()
+        if self.settings.outage_address:
+            self.fetch_schedule()
 
     def set_outage_schedule(self, region: str, group: str):
         self.settings = replace(self.settings, outage_region=region, outage_group=group)
@@ -256,12 +301,17 @@ class Controller(QObject):
             return "Not published yet", "The distribution company has not published this day yet; it is picked up automatically."
         return "Not saved", "No schedule was saved for this day - the app was not running while it was published."
 
-    def expected_segments(self, t0: float, t1: float):
-        """Planned outages over [t0, t1] for the chosen region/group, or None when not configured."""
+    def expected_segments(self, t0: float, t1: float, emergencies: bool = True):
+        """Planned (and emergency) outages over [t0, t1] for the chosen region/group, or None when not configured."""
         if not self.schedule_configured:
             return None
         st = self.settings
-        return schedule.build_segments(self.history.schedule_days(st.outage_region, st.outage_group, t0, t1), t0, t1)
+        segs = schedule.build_segments(self.history.schedule_days(st.outage_region, st.outage_group, t0, t1), t0, t1)
+        if not emergencies:
+            return segs
+        return schedule.add_emergencies(segs, [schedule.Emergency(a, b, kind) for region, grp, a, b, kind, _at
+                                               in self.history.emergency_rows(t0)
+                                               if (region, grp) == (st.outage_region, st.outage_group)])
 
     # ---- history sharing
     def sync_now(self):
@@ -339,7 +389,8 @@ class Controller(QObject):
         self.sync_status.emit("Sync is off")
 
     def apply_settings(self, s: Settings):
-        for f in ("machine_id", "sync_mode", "sync_dir", "github_repo"):   # not part of the credentials form
+        for f in ("machine_id", "sync_mode", "sync_dir", "github_repo", "outage_region", "outage_group",
+                  "outage_city", "outage_street", "outage_house"):   # not part of the credentials form
             if not getattr(s, f):
                 setattr(s, f, getattr(self.settings, f))
         save_settings(s)

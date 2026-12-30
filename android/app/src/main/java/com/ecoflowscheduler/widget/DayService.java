@@ -7,7 +7,7 @@ import android.graphics.Bitmap;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 
-/** Supplies the scrolling list of the vertical day view: one picture of the day, handed out slice by slice. */
+/** Supplies the scrolling list of the vertical day view: one picture of the day (1d: and the next), handed out slice by slice. */
 public class DayService extends RemoteViewsService {
     @Override
     public RemoteViewsFactory onGetViewFactory(Intent intent) {
@@ -19,7 +19,7 @@ public class DayService extends RemoteViewsService {
         private final Context ctx;
         private final int widgetId;
         private Bitmap picture;
-        private int slicePx;
+        private int slicePx, slices;
 
         Slices(Context ctx, int widgetId) {
             this.ctx = ctx;
@@ -41,24 +41,26 @@ public class DayService extends RemoteViewsService {
             }
             long now = System.currentTimeMillis() / 1000;
             Chart.Model model = Chart.model(Repo.load(store), days, now);
-            Chart.Day day = Chart.selected(model, days, store.dayBack(widgetId, Chart.midnight(now, 0)));
+            Chart.Day day = days == 1 ? Chart.withNext(model)
+                    : Chart.selected(model, days, store.dayBack(widgetId, Chart.midnight(now, 0)));
             DayView size = DayView.of(ctx, widgetId, days == 3);
             slicePx = size.slicePx;
-            picture = Chart.drawDay(day, size.widthPx, size.slicePx, size.density, now);
+            slices = DayView.slices(days);
+            picture = Chart.drawDay(day, size.widthPx, size.slicePx, slices, size.density, now);
         }
 
         @Override
         public synchronized int getCount() {
-            return picture == null ? 0 : DayView.SLICES;
+            return picture == null ? 0 : slices;
         }
 
         @Override
         public synchronized RemoteViews getViewAt(int position) {
             RemoteViews item = new RemoteViews(ctx.getPackageName(), R.layout.widget_slice);
-            if (picture == null || position < 0 || position >= DayView.SLICES) return item;
+            if (picture == null || position < 0 || position >= slices) return item;
             int top = position * slicePx;
-            // the last slice also carries the margin under 24:00
-            int height = position == DayView.SLICES - 1 ? picture.getHeight() - top : slicePx;
+            // the last slice also carries the margin under the last hour
+            int height = position == slices - 1 ? picture.getHeight() - top : slicePx;
             item.setImageViewBitmap(R.id.slice, Bitmap.createBitmap(picture, 0, top, picture.getWidth(), height));
             item.setOnClickFillInIntent(R.id.slice, new Intent());
             return item;

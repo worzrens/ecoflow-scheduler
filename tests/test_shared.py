@@ -98,3 +98,38 @@ def test_unchanged_documents_are_not_written_again(tmp_path):
     time.sleep(0.02)
     sync.sync_once(a, str(root), SN, "A", docs=doc(a))
     assert f.stat().st_mtime_ns == before and json.loads(f.read_text())["v"] == 1
+
+
+def test_emergencies_are_shared_and_the_latest_word_wins(tmp_path):
+    from ecoflow_app.schedule import Emergency
+    t = int(time.time())
+    a, b = new(tmp_path, "a"), new(tmp_path, "b")
+    root = str(tmp_path / "shared")
+    a.emergency_seen("odesa", "4.1", Emergency(t - 3600, t + 3600, "repair"), t - 60)
+    sync.sync_once(a, root, SN, "A")
+    assert sync.sync_once(b, root, SN, "B").schedule_rows == 1
+    assert b.emergency_rows(0) == a.emergency_rows(0)
+    a.emergency_seen("odesa", "4.1", None, t)                   # over: B's older copy must not bring it back
+    sync.sync_once(a, root, SN, "A")
+    sync.sync_once(b, root, SN, "B")
+    sync.sync_once(a, root, SN, "A")
+    assert a.emergency_rows(0) == b.emergency_rows(0) == [("odesa", "4.1", t - 3600, t, "repair", t)]
+    bad = {"emergencies": {"odesa": {"4.1": [[1], [5, 1, "repair", 9], [1, 5, "ufo", 9]], "9.9": [[1, 5, "repair", 9]]}}}
+    assert shared.apply_schedule(a, json.dumps(bad).encode()) == 0
+
+
+def test_address_is_shared_but_never_a_half_entered_one(tmp_path):
+    now, r, full = time.time(), RulesConfig(), ("м. Одеса", "вул. Академічна", "6")
+    a, b = new(tmp_path, "a"), new(tmp_path, "b")
+    shared.note_changes(a, shared.current_values(r, "odesa", "4.1", full), "A", now=now - 60, first_seen={"address": now - 60})
+    shared.note_changes(b, values(r), "B", now=now - 60)                 # never set there: must not clear A's
+    res_a, res_b = exchange(tmp_path / "shared", a, b)
+    got = shared.newer_sections(shared.load_state(b), res_b.peer_settings)
+    assert got["address"]["value"] == {"city": "м. Одеса", "street": "вул. Академічна", "house": "6"}
+    assert "address" not in shared.newer_sections(shared.load_state(a), res_a.peer_settings)
+    shared.note_changes(a, shared.current_values(r, "odesa", "4.1", ("м. Одеса", "", "")), "A", now=now)
+    assert shared.load_state(a)["address"]["value"]["house"] == "6"       # still typing: the last complete one stays
+    shared.note_changes(a, values(r, "odesa", "4.1"), "A", now=now)
+    assert shared.load_state(a)["address"] == {"at": now, "by": "A", "value": {"city": "", "street": "", "house": ""}}
+    for bad in ({"city": "x"}, {"city": "x", "street": "", "house": ""}, {"city": 1, "street": 2, "house": 3}, None):
+        assert not shared.valid_value("address", bad)

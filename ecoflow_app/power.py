@@ -396,7 +396,8 @@ def slice_segments(segs: list[Segment], t0: float, t1: float) -> list[Segment]:
         out.append(Segment(a, b, s.kind, s.out_kwh * f, s.in_kwh * f, spans,
                            soc_start=_lerp(s.start, s.end, s.soc_start, s.soc_end, a),
                            soc_end=_lerp(s.start, s.end, s.soc_start, s.soc_end, b),
-                           gap_from=s.gap_from if a <= s.start else None, manual_spans=manual))
+                           gap_from=s.gap_from if a <= s.start else None, manual_spans=manual,
+                           note=s.note, detail=s.detail))
     return out
 
 

@@ -30,6 +30,14 @@ class Settings:
     machine_id: str = ""    # identifies this install in the shared folder
     outage_region: str = ""  # planned-outage schedule source (see schedule.py), "" = off
     outage_group: str = ""   # queue / group number, e.g. "4.1"
+    outage_city: str = ""    # address for emergency outages (looked up on the company's site)
+    outage_street: str = ""
+    outage_house: str = ""
+
+    @property
+    def outage_address(self) -> tuple[str, str, str] | None:
+        a = (self.outage_city, self.outage_street, self.outage_house)
+        return a if all(a) else None
 
     @property
     def complete(self) -> bool:
@@ -45,6 +53,8 @@ def load_settings() -> Settings:
         s.sync_dir, s.machine_id = d.get("sync_dir", ""), d.get("machine_id", "")
         s.sync_mode, s.github_repo = d.get("sync_mode", ""), d.get("github_repo", "")
         s.outage_region, s.outage_group = d.get("outage_region", ""), d.get("outage_group", "")
+        s.outage_city, s.outage_street = d.get("outage_city", ""), d.get("outage_street", "")
+        s.outage_house = d.get("outage_house", "")
         if not s.sync_mode and s.sync_dir:      # settings written before GitHub sync existed
             s.sync_mode = "folder"
         from_file = True

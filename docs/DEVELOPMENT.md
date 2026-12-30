@@ -87,6 +87,10 @@ Also: `ef_set_ac_power.py <watts>` (one-off setter) and `probe.py` (raw message 
   sag explains the drop, or the gap follows a recorded outage, the neighbouring data decides.
 - **Schedule:** the source is `dtek-oem.com.ua/ua/shutdowns` (about 160 KB per download). It serves only today and
   tomorrow, so every day seen is saved. Half-hour accuracy; day keys are Kyiv midnights.
+- **Emergency outages:** the same page's `POST /ua/ajax` (`getHomeNum`: city + street, needs the page's CSRF token and
+  cookies) answers with what is off at every house right now. The start time identifies an outage; its estimated end is
+  updated while it lasts and becomes the time of the first lookup that no longer lists it. `schedule.json` carries them
+  under `emergencies`. Rolling outages reported there are skipped, as the schedule already has them.
 - **Layout:** the dashboard rearranges itself by window shape; on Statistics, drag the gap between cards to resize them.
 - **Android:** a small Java app; its screens are a bundled page (`android/app/src/main/assets/app`) that loads nothing
   from the network. The timeline logic is a port of `ecoflow_app/power.py`: after changing it, update `Segments.java`

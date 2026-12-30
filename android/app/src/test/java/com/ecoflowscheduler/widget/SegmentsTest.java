@@ -80,4 +80,26 @@ public class SegmentsTest {
         JSONObject s = golden().getJSONObject("schedule");
         same("schedule", s.getJSONArray("segments"), Segments.scheduleDay(s.getLong("day"), s.getString("hours")));
     }
+
+    @Test
+    public void emergenciesMatchPython() throws Exception {
+        JSONObject s = golden().getJSONObject("schedule");
+        long day = s.getLong("day");
+        List<Segments.Seg> found = new ArrayList<>();
+        JSONArray list = s.getJSONArray("emergencies"), want = s.getJSONArray("expected");
+        for (int i = 0; i < list.length(); i++) {
+            JSONArray e = list.getJSONArray(i);
+            found.add(Segments.emergency(e.getLong(0), e.getLong(1), e.getString(2)));
+        }
+        List<Segments.Seg> got = Segments.addEmergencies(Segments.scheduleDay(day, s.getString("hours")), found, day,
+                day + 86400);
+        assertEquals(want.length(), got.size());
+        for (int i = 0; i < want.length(); i++) {
+            JSONArray w = want.getJSONArray(i);
+            assertEquals("start " + i, w.getDouble(0), got.get(i).start, 0.01);
+            assertEquals("end " + i, w.getDouble(1), got.get(i).end, 0.01);
+            assertEquals("kind " + i, w.getInt(2), got.get(i).kind);
+            assertEquals("name " + i, w.getString(3), got.get(i).note);
+        }
+    }
 }
